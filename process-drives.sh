@@ -241,6 +241,138 @@ format_size_for() {
   fi
 }
 
+drive_bay() {
+  local name=$1 hctl
+  hctl=$(lsblk -dn -o HCTL "/dev/${name}" 2>/dev/null | awk 'NF {print; exit}')
+  if [[ "$hctl" =~ ^1:0:([0-9]+):[0-9]+$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  printf '%s' "${hctl:--}"
+}
+
+drive_wwn() {
+  local name=$1 wwn=""
+  if [[ -r "/sys/block/${name}/device/wwid" ]]; then
+    wwn=$(tr -d '[:space:]' < "/sys/block/${name}/device/wwid")
+  elif [[ -r "/sys/block/${name}/device/sas_address" ]]; then
+    wwn=$(tr -d '[:space:]' < "/sys/block/${name}/device/sas_address")
+  fi
+  printf '%s' "${wwn:--}"
+}
+
+drive_transport() {
+  local name=$1 tran
+  tran=$(lsblk -dn -o TRAN "/dev/${name}" 2>/dev/null | awk 'NF {print; exit}')
+  tran=${tran,,}
+  case "$tran" in
+    sas) printf 'SAS' ;;
+    sata|ata) printf 'SATA' ;;
+    *)
+      if [[ -r "/sys/block/${name}/device/sas_address" ]]; then
+        printf 'SAS'
+      else
+        printf '%s' "${tran:--}"
+      fi
+      ;;
+  esac
+}
+
+drive_speed() {
+  local name=$1 start text="" p c
+  start=$(readlink -f "/sys/block/${name}/device")
+  p=$start
+  shopt -s nullglob
+  while [[ "$p" != "/" ]]; do
+    if [[ -r "$p/negotiated_linkrate" ]]; then
+      text=$(tr -d '[:space:]' < "$p/negotiated_linkrate")
+      break
+    fi
+    if [[ -r "$p/sata_spd" ]]; then
+      text=$(tr -d '[:space:]' < "$p/sata_spd")
+      break
+    fi
+    for c in "$p"/*/negotiated_linkrate "$p"/*/*/negotiated_linkrate "$p"/link*/ata_link/*/sata_spd "$p"/*/sata_spd; do
+      if [[ -r "$c" ]]; then
+        text=$(tr -d '[:space:]' < "$c")
+        break 2
+      fi
+    done
+    p=$(dirname "$p")
+  done
+  shopt -u nullglob
+  case "$text" in
+    22.5*|24*) printf '24Gbps' ;;
+    12*) printf '12Gbps' ;;
+    6.0*|6Gbps*) printf '6Gbps' ;;
+    3.0*) printf '3Gbps' ;;
+    1.5*) printf '1.5Gbps' ;;
+    ""|*unknown*) printf '-' ;;
+    *) printf '%s' "$text" ;;
+  esac
+}
+
+drive_rpm() {
+  local page="/sys/block/$1/device/vpd_pgb1"
+  [[ -r "$page" ]] || { printf '-'; return 0; }
+  python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read()
+if len(b) < 6:
+    print("-")
+    raise SystemExit
+rpm = int.from_bytes(b[4:6], "big")
+print("-" if rpm <= 1 else rpm)
+' "$page"
+}
+
+drive_dell_pn() {
+  local name=$1
+  python3 -c '
+import pathlib, re, sys
+base = pathlib.Path("/sys/block") / sys.argv[1] / "device"
+blob = []
+if base.is_dir():
+    for page in base.glob("vpd_pg*"):
+        blob.append("".join(chr(x) if 32 <= x < 127 else "\n" for x in page.read_bytes()))
+text = "\n".join(blob)
+match = re.search(r"(?:Dell\s*)?(?:P/?N|Part\s*Number)\s*[:#]?\s*([A-Z0-9]{5,10})", text, re.I)
+print(match.group(1) if match else "-")
+' "$name"
+}
+
+save_drive_facts() {
+  local name=$1 serial=$2 lbs
+  lbs=$(<"${META}/disk-lbs-${name}")
+  printf '%s\n' "$(drive_bay "$name")" > "${META}/bay-${serial}"
+  printf '%s\n' "$lbs" > "${META}/now-${serial}"
+  printf '%s\n' "$(format_size_for "$lbs")" > "${META}/to-${serial}"
+  printf '%s\n' "$(drive_dell_pn "$name")" > "${META}/dell-${serial}"
+  printf '%s\n' "$(drive_wwn "$name")" > "${META}/wwn-${serial}"
+  printf '%s\n' "$(drive_transport "$name")" > "${META}/bus-${serial}"
+  printf '%s\n' "$(drive_speed "$name")" > "${META}/speed-${serial}"
+  printf '%s\n' "$(drive_rpm "$name")" > "${META}/rpm-${serial}"
+}
+
+enrich_dell_pn() {
+  local serial=$1 body=$2 pn
+  pn=$(awk '
+    BEGIN { IGNORECASE = 1 }
+    /dell part|part number|dell pn/ {
+      line = $0
+      sub(/^[^:]*:/, "", line)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (length(line) > 0) {
+        print line
+        exit
+      }
+    }
+  ' "$body" || true)
+  if [[ -n "$pn" ]]; then
+    printf '%s\n' "$pn" > "${META}/dell-${serial}"
+  fi
+}
+
 sync_reports() {
   local client="/usr/bin/onedrive"
   local owner home
@@ -350,18 +482,50 @@ extract_serial_from_report() {
 
 format_status() {
   case "$1" in
-    report:reading) printf 'report reading' ;;
-    report:saved) printf 'report saved' ;;
+    report:reading) printf 'reading report' ;;
+    report:saved) printf 'report done' ;;
     report:failed) printf 'report failed' ;;
-    format:arming) printf 'report saved  format arming' ;;
-    format:starting) printf 'report saved  format starting' ;;
-    format:complete) printf 'report saved  format complete' ;;
-    format:failed) printf 'report saved  format failed' ;;
-    format:dry-run) printf 'report saved  format dry-run done' ;;
-    format:aborted) printf 'report saved  format aborted' ;;
-    format:*) printf 'report saved  format %s' "${1#format:}" ;;
+    format:arming|format:starting) printf 'starting' ;;
+    format:complete) printf 'complete' ;;
+    format:failed) printf 'failed' ;;
+    format:dry-run) printf 'dry-run done' ;;
+    format:aborted) printf 'aborted' ;;
+    format:*) printf '%s' "${1#format:}" ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+report_written() {
+  case "$1" in
+    report:saved|format:*) printf 'yes' ;;
+    *) printf 'no' ;;
+  esac
+}
+
+meta_value() {
+  local serial=$1 key=$2 value=""
+  if [[ -f "${META}/${key}-${serial}" ]]; then
+    value=$(tr -d '\n' < "${META}/${key}-${serial}")
+  fi
+  printf '%s' "${value:--}"
+}
+
+status_row() {
+  local serial=$1 st
+  st=$(<"${META}/status-${serial}")
+  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-22s %-5s %-6s %s' \
+    "$(meta_value "$serial" bay)" \
+    "$serial" \
+    "$(meta_value "$serial" now)" \
+    "$(meta_value "$serial" to)" \
+    "$(report_written "$st")" \
+    "$(format_status "$st")" \
+    "$(meta_value "$serial" dell)" \
+    "$(meta_value "$serial" model)" \
+    "$(meta_value "$serial" wwn)" \
+    "$(meta_value "$serial" bus)" \
+    "$(meta_value "$serial" speed)" \
+    "$(meta_value "$serial" rpm)"
 }
 
 note_status() {
@@ -378,25 +542,30 @@ note_status() {
 }
 
 draw() {
-  local serial model st text prev new_lines=0
+  local serial line prev new_lines=0 header
+  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-22s %-5s %-6s %s' \
+    bay serial "sector now" "converting sector to" report progress \
+    "dell part" model "world wide number" "SAS/SATA" speed rpm)
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
+  if [[ -t 1 ]]; then
+    printf '\033[2K%s\n' "$header"
+    new_lines=$((new_lines + 1))
+  fi
   for serial in "${SELECTED[@]}"; do
-    model=$(<"${META}/model-${serial}")
-    st=$(<"${META}/status-${serial}")
-    text=$(format_status "$st")
+    line=$(status_row "$serial")
     if [[ -t 1 ]]; then
-      printf '\033[2K%s  %s  %s\n' "$serial" "$model" "$text"
+      printf '\033[2K%s\n' "$line"
       new_lines=$((new_lines + 1))
     else
       prev=""
       if [[ -f "${META}/shown-${serial}" ]]; then
         prev=$(<"${META}/shown-${serial}")
       fi
-      if [[ "$text" != "$prev" ]]; then
-        printf '%s  %s  %s\n' "$serial" "$model" "$text"
-        printf '%s' "$text" > "${META}/shown-${serial}"
+      if [[ "$line" != "$prev" ]]; then
+        printf '%s\n' "$line"
+        printf '%s' "$line" > "${META}/shown-${serial}"
       fi
     fi
   done
@@ -491,9 +660,15 @@ write_report() {
     printf 'Processed-Timestamp-UTC: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'Drive-Serial: %s\n' "$serial"
     printf 'Device: /dev/%s\n' "$dev"
-    printf 'Model: %s\n' "$model"
-    printf 'Logical-Block-Size: %s\n' "$5"
-    printf 'Format-Size: %s\n' "$6"
+    printf 'Model-Number: %s\n' "$(meta_value "$serial" model)"
+    printf 'Dell-Part-Number: %s\n' "$(meta_value "$serial" dell)"
+    printf 'World-Wide-Number: %s\n' "$(meta_value "$serial" wwn)"
+    printf 'Interface: %s\n' "$(meta_value "$serial" bus)"
+    printf 'Link-Speed: %s\n' "$(meta_value "$serial" speed)"
+    printf 'RPM: %s\n' "$(meta_value "$serial" rpm)"
+    printf 'Bay: %s\n' "$(meta_value "$serial" bay)"
+    printf 'Sector-Now: %s\n' "$(meta_value "$serial" now)"
+    printf 'Converting-Sector-To: %s\n' "$(meta_value "$serial" to)"
     printf '========================================\n'
     cat "$clean"
   } > "$report"
@@ -716,6 +891,7 @@ main() {
     fi
     printf '%s\n' "$model" > "${META}/model-${serial}"
     printf '%s\n' "$name" > "${META}/dev-at-report-${serial}"
+    save_drive_facts "$name" "$serial"
     SELECTED+=("$serial")
     : > "${LOG_DIR}/${serial}.log"
     publish "${LOG_DIR}/${serial}.log"
@@ -727,7 +903,11 @@ main() {
     exit 1
   fi
 
-  printf '\n'
+  {
+    printf 'Disks from lsblk. HCTL is host:channel:bay:lun. Bay is the slot on the backplane.\n'
+    lsblk -d -o NAME,HCTL,SIZE,MODEL,LOG-SEC,TRAN | awk 'NR==1 || $1 ~ /^sd/'
+    printf '\n'
+  } | tee -a "$RUN_LOG"
   draw
 
   for serial in "${SELECTED[@]}"; do
@@ -739,6 +919,7 @@ main() {
     else
       run_hdsentinel "$dev" "$body" "$serial"
     fi
+    enrich_dell_pn "$serial" "$body"
     if [[ ! -s "$body" ]] || ! body_has_serial "$body" "$serial"; then
       note_status "$serial" "report:failed"
       draw

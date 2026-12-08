@@ -2,35 +2,46 @@
 
 This erases the drive. Everything on it will be gone.
 
-## Keep the size it already has
+Open the `drive-processing` folder on the Desktop. Click one of the two files there. A terminal window opens and asks for the password.
+
+## Process mix of 512 and 520 byte drives
 
 Use this for a normal drive.
 
-1. Plug the drive into the server. Leave the two small boot SSDs alone.
-2. On the desktop, double-click **Process 512 520 byte drives**.
-3. Type the password.
-4. Wait. Each line is one drive. Do not unplug it.
-5. When the line says format complete and the window says Finished, unplug it.
-
 A 512-byte drive stays 512. A 520-byte drive stays 520.
 
-## Turn a 512 drive into a 520 drive
+## Block 512 byte drives to 520
 
-1. Plug in a 512-byte drive.
-2. Double-click **Process 512 to 520 byte drives**.
-3. Type the password and wait until it says Finished.
+Use this only when a 512-byte drive must become a 520-byte drive. A drive that is already 520 is skipped.
 
-That changes the drive from 512-byte sectors to 520-byte sectors. A drive that is already 520 is skipped by this button.
+## What you see
 
-## What the script does
+The window first shows the disk list. Then it shows one updating line per drive:
 
-It looks at one drive at a time. Hard Disk Sentinel writes that drive's report. Then it starts the format. If several data drives are plugged in, the reports are finished first, and the formats run together.
+| Column | Meaning |
+| --- | --- |
+| bay | Slot number on the server backplane |
+| serial | Drive serial number. This is also the report file name |
+| sector now | Sector size the drive has right now |
+| converting sector to | Sector size it will be formatted to |
+| report | yes after that drive's report file is written |
+| progress | Percent done, then complete |
+| dell part | Dell part number, or a dash if the drive does not say |
+| model | Drive model number |
+| world wide number | Drive world wide number |
+| SAS/SATA | How the drive is connected |
+| speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
+| rpm | Spin speed. Solid state drives leave this blank |
 
-The boot drives are skipped. The script does not open them.
+The same facts are written at the top of that drive's text file. A dash means the drive did not provide that fact.
+
+Do not unplug a drive until its progress says complete and the window says Finished.
+
+The two small boot SSDs are skipped. The script does not open them.
 
 ## Where the report goes
 
-The report is on the Desktop in the `drive-reports` folder. The file name is that drive's serial number. That same file is uploaded to OneDrive:
+The report is on the Desktop in the `drive-reports` folder. The file name is the serial number. That file is also uploaded to OneDrive:
 
 `My files/2nd Cell/Inventory Processing/HD's & SSD/Google Server Syncing`
 

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Process 512 to 520 byte drives
+Name=Block 512 byte drives to 520
 Comment=Report each 512-byte drive, then reformat it to 520-byte sectors
 Exec=sudo /home/lynxtek/Desktop/drive-processing/process-512-to-520.sh
 Terminal=true
