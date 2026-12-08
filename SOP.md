@@ -2,7 +2,9 @@
 
 This erases the drive. Everything on it will be gone.
 
-Open the `drive-processing` folder on the Desktop. Click one of the two script files. A terminal window opens and asks for the password.
+Open the `drive-processing` folder on the Desktop. Before you click a script, wait until every drive you want processed has a solid green light. Then wait 2 more minutes. On this server, a drive can take about a minute after the light turns on before Linux can see it. The script also waits until no new drive appears for 30 seconds.
+
+Click one of the script files. A terminal window opens and asks for the password. Blank lines separate each step.
 
 ## Process mix of 512 and 520 byte drives.sh
 
@@ -28,18 +30,18 @@ The window first shows the disk list. Then it shows one updating line per drive:
 
 | Column | Meaning |
 | --- | --- |
-| bay | The SCSI number Linux gave that drive. On this server the front drives start at 28, not at slot 0 |
-| serial | Drive serial number. This is also the report file name |
-| sector now | Sector size the drive has right now |
-| converting sector to | Sector size it will be formatted to |
-| report | yes after that drive's report file is written |
-| progress | Percent done, then complete |
-| health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read |
-| dell part | Dell part number, or a dash if the drive does not say |
-| model | Drive model number |
-| SAS/SATA | How the drive is connected |
-| speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
-| rpm | Spin speed. Solid state drives leave this blank |
+| Bay | The SCSI number Linux gave that drive. On this server the front drives start at 28, not at slot 0 |
+| Serial | Drive serial number. This is also the report file name |
+| Sector now | Sector size the drive has right now |
+| Sector to | Sector size it will be formatted to |
+| Report | yes after that drive's report file is written |
+| Progress | Percent done, then complete |
+| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read |
+| DPN | Dell part number, or a dash if the drive does not say |
+| Model | Drive model number |
+| Interface | SAS or SATA |
+| Speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
+| RPM | Spin speed. Solid state drives leave this blank |
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 

@@ -65,6 +65,20 @@ say() {
   STATUS_LINES=0
 }
 
+announce() {
+  if [[ -n "${RUN_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$RUN_LOG"
+  fi
+  printf '%s\n' "$*"
+}
+
+gap() {
+  printf '\n\n\n'
+  if [[ -n "${RUN_LOG:-}" ]]; then
+    printf '\n\n\n' >> "$RUN_LOG"
+  fi
+}
+
 hold_window() {
   if [[ -t 0 && -t 1 ]]; then
     printf '\nPress Enter to close this window.\n'
@@ -561,7 +575,7 @@ meta_value() {
 status_row() {
   local serial=$1 st
   st=$(<"${META}/status-${serial}")
-  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-16s %-12s %-20s %-5s %-6s %s' \
+  printf '%-4s %-18s %-11s %-10s %-7s %-12s %-16s %-8s %-20s %-9s %-6s %s' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
     "$(meta_value "$serial" now)" \
@@ -591,9 +605,9 @@ note_status() {
 
 draw() {
   local serial line prev new_lines=0 header
-  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-16s %-12s %-20s %-5s %-6s %s' \
-    bay serial "sector now" "converting sector to" report progress \
-    health "dell part" model "SAS/SATA" speed rpm)
+  header=$(printf '%-4s %-18s %-11s %-10s %-7s %-12s %-16s %-8s %-20s %-9s %-6s %s' \
+    Bay Serial "Sector now" "Sector to" Report Progress \
+    Health DPN Model Interface Speed RPM)
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
@@ -839,6 +853,7 @@ main() {
   say "process-drives start UTC=${ts} dry_run=${DRY_RUN} mode=${MODE}"
   say "Reports: ${REP_DIR}"
   say "Logs: ${LOG_DIR}"
+  gap
 
   collect_boot_disks
   local disk
@@ -849,12 +864,13 @@ main() {
   fi
   say "Boot disks: ${!ROOT_DISKS[*]}"
   say "Boot controllers: ${!ROOT_BDFS[*]}"
+  gap
 
-  # Drives on the backplane show up one after another. Wait until the count
-  # stops rising so a drive that links a few seconds late is still included.
-  local prev_sas=-1 sas_count scan_try
+  # Drives on the backplane show up one after another. Wait until no new
+  # SAS drive appears for 30 seconds, so a drive that links late is included.
+  local prev_sas=-1 sas_count scan_try stable=0
   say "Waiting for SAS drives to finish appearing."
-  for scan_try in 1 2 3 4 5 6 7 8; do
+  for scan_try in $(seq 1 40); do
     if [[ -w /sys/class/scsi_host/host1/scan ]]; then
       echo "- - -" > /sys/class/scsi_host/host1/scan || true
     fi
@@ -862,10 +878,16 @@ main() {
     sas_count=$(lsblk -dn -o NAME,TRAN | awk '$2=="sas" { n++ } END { print n+0 }')
     say "SAS drives visible: ${sas_count}"
     if [[ "$sas_count" == "$prev_sas" && "$sas_count" -gt 0 ]]; then
-      break
+      stable=$((stable + 3))
+      if [[ "$stable" -ge 30 ]]; then
+        break
+      fi
+    else
+      stable=0
+      prev_sas=$sas_count
     fi
-    prev_sas=$sas_count
   done
+  gap
 
   shopt -s nullglob
   local -a disks=()
@@ -923,6 +945,7 @@ main() {
     NODEVS="$NODEV_JOINED"
   fi
   say "HDSentinel and sg_format will not open: ${NODEVS:-none}"
+  gap
 
   local dev body discovered report_ok=1
   for name in "${chosen_names[@]}"; do
@@ -982,6 +1005,7 @@ main() {
     lsblk -d -o NAME,HCTL,SIZE,MODEL,LOG-SEC,TRAN | awk 'NR==1 || $1 ~ /^sd/'
     printf '\n'
   } | tee -a "$RUN_LOG"
+  gap
   draw
 
   for serial in "${SELECTED[@]}"; do
@@ -1099,14 +1123,14 @@ main() {
     update_format_status "$serial"
   done
   draw
-  printf '\n'
+  gap
   if [[ "$final" -eq 0 ]]; then
-    say "All drives are formatted and ready to pull out."
-    say "Reports: ${REP_DIR}"
-    say "Logs: ${LOG_DIR}"
+    announce "All drives are formatted and ready to pull out."
+    announce "Reports: ${REP_DIR}"
+    announce "Logs: ${LOG_DIR}"
   else
-    say "Some drives failed. Do not pull a drive whose progress says failed."
-    say "Logs: ${LOG_DIR}"
+    announce "Some drives failed. Do not pull a drive whose progress says failed."
+    announce "Logs: ${LOG_DIR}"
   fi
   hold_window
   waited=$final
