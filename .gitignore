@@ -1,0 +1,5 @@
+HDSentinel
+.cursor/
+.claude/
+*.swp
+*.log
