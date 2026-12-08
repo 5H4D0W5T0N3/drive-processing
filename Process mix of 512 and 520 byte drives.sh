@@ -30,6 +30,7 @@ MODE="keep"
 META=""
 RUN_LOG=""
 STATUS_LINES=0
+TABLE_ON=0
 declare -a SELECTED=()
 declare -a WORKER_PIDS=()
 declare -a EXCLUDED_DEVS=()
@@ -54,7 +55,13 @@ require_root() {
 }
 
 say() {
-  printf '%s\n' "$*" | tee -a "$RUN_LOG"
+  if [[ -n "${RUN_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$RUN_LOG"
+  fi
+  if [[ "${TABLE_ON:-0}" -eq 1 ]]; then
+    return 0
+  fi
+  printf '%s\n' "$*"
   STATUS_LINES=0
 }
 
@@ -585,6 +592,9 @@ draw() {
       fi
     fi
   done
+  if [[ -t 1 ]]; then
+    TABLE_ON=1
+  fi
   STATUS_LINES=$new_lines
 }
 
@@ -813,6 +823,23 @@ main() {
   fi
   say "Boot disks: ${!ROOT_DISKS[*]}"
   say "Boot controllers: ${!ROOT_BDFS[*]}"
+
+  # Drives on the backplane show up one after another. Wait until the count
+  # stops rising so a drive that links a few seconds late is still included.
+  local prev_sas=-1 sas_count scan_try
+  say "Waiting for SAS drives to finish appearing."
+  for scan_try in 1 2 3 4 5 6 7 8; do
+    if [[ -w /sys/class/scsi_host/host1/scan ]]; then
+      echo "- - -" > /sys/class/scsi_host/host1/scan || true
+    fi
+    sleep 3
+    sas_count=$(lsblk -dn -o NAME,TRAN | awk '$2=="sas" { n++ } END { print n+0 }')
+    say "SAS drives visible: ${sas_count}"
+    if [[ "$sas_count" == "$prev_sas" && "$sas_count" -gt 0 ]]; then
+      break
+    fi
+    prev_sas=$sas_count
+  done
 
   shopt -s nullglob
   local -a disks=()
