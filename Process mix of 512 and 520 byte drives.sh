@@ -391,8 +391,8 @@ save_drive_facts() {
   printf '%s\n' "$(drive_speed "$name")" > "${META}/speed-${serial}"
   printf '%s\n' "$(drive_rpm "$name")" > "${META}/rpm-${serial}"
   printf '%s\n' "-" > "${META}/health-${serial}"
-  printf '%s\n' "-" > "${META}/gbw-${serial}"
-  printf '%s\n' "-" > "${META}/pwrhrs-${serial}"
+  printf '%s\n' "-" > "${META}/tbw-${serial}"
+  printf '%s\n' "-" > "${META}/pwrdays-${serial}"
 }
 
 enrich_dell_pn() {
@@ -437,37 +437,33 @@ enrich_dell_pn() {
   fi
   local usage
   usage=$(awk '
-    function to_gb(num, unit) {
-      if (unit == "TB") return int(num * 1000 + 0.5)
-      if (unit == "GB") return int(num + 0.5)
-      if (unit == "MB") return int(num / 1000 + 0.5)
-      return int(num + 0.5)
+    function to_tb(num, unit) {
+      if (unit == "TB") return num
+      if (unit == "GB") return num / 1000
+      if (unit == "MB") return num / 1000000
+      return num
     }
-    BEGIN { gbw = ""; pwr = "" }
-    /^[[:space:]]*Lifetime Writes/ && gbw == "" {
+    BEGIN { tbw = ""; pwr = "" }
+    /^[[:space:]]*Lifetime Writes/ && tbw == "" {
       if (match($0, /[0-9]+(\.[0-9]+)?[[:space:]]*(TB|GB|MB)/)) {
         spec = substr($0, RSTART, RLENGTH)
         split(spec, parts, /[[:space:]]+/)
-        gbw = to_gb(parts[1] + 0, parts[2])
+        tbw = sprintf("%.2f", to_tb(parts[1] + 0, parts[2]))
       }
     }
     /^[[:space:]]*Power On Time/ && pwr == "" && /days/ {
-      days = 0
-      hours = 0
-      if (match($0, /[0-9]+[[:space:]]+days/)) days = substr($0, RSTART) + 0
-      if (match($0, /[0-9]+[[:space:]]+hours/)) hours = substr($0, RSTART) + 0
-      pwr = days * 24 + hours
+      if (match($0, /[0-9]+[[:space:]]+days/)) pwr = substr($0, RSTART) + 0
     }
     END {
-      if (gbw == "") gbw = "-"
+      if (tbw == "") tbw = "-"
       if (pwr == "") pwr = "-"
-      print gbw
+      print tbw
       print pwr
     }
   ' "$body" || true)
   if [[ -n "$usage" ]]; then
-    printf '%s\n' "$(printf '%s\n' "$usage" | sed -n '1p')" > "${META}/gbw-${serial}"
-    printf '%s\n' "$(printf '%s\n' "$usage" | sed -n '2p')" > "${META}/pwrhrs-${serial}"
+    printf '%s\n' "$(printf '%s\n' "$usage" | sed -n '1p')" > "${META}/tbw-${serial}"
+    printf '%s\n' "$(printf '%s\n' "$usage" | sed -n '2p')" > "${META}/pwrdays-${serial}"
   fi
 }
 
@@ -624,8 +620,8 @@ status_row() {
     "$(meta_value "$serial" bus)" \
     "$(meta_value "$serial" speed)" \
     "$(meta_value "$serial" rpm)" \
-    "$(meta_value "$serial" gbw)" \
-    "$(meta_value "$serial" pwrhrs)"
+    "$(meta_value "$serial" tbw)" \
+    "$(meta_value "$serial" pwrdays)"
 }
 
 note_status() {
@@ -645,7 +641,7 @@ draw() {
   local serial line prev new_lines=0 header
   header=$(printf '%-4s %-18s %-11s %-10s %-7s %-12s %-16s %-8s %-20s %-9s %-6s %-6s %-8s %s' \
     Bay Serial "Sector now" "Sector to" Report Progress \
-    Health DPN Model Interface Speed RPM GBW "PWR HRS")
+    Health DPN Model Interface Speed RPM TBW "PWR Days")
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
@@ -769,8 +765,8 @@ write_report() {
     printf 'Interface: %s\n' "$(meta_value "$serial" bus)"
     printf 'Link-Speed: %s\n' "$(meta_value "$serial" speed)"
     printf 'RPM: %s\n' "$(meta_value "$serial" rpm)"
-    printf 'GBW: %s\n' "$(meta_value "$serial" gbw)"
-    printf 'PWR-HRS: %s\n' "$(meta_value "$serial" pwrhrs)"
+    printf 'TBW: %s\n' "$(meta_value "$serial" tbw)"
+    printf 'PWR-Days: %s\n' "$(meta_value "$serial" pwrdays)"
     printf 'Health: %s\n' "$(meta_value "$serial" health)"
     printf 'Bay: %s\n' "$(meta_value "$serial" bay)"
     printf 'Sector-Now: %s\n' "$(meta_value "$serial" now)"

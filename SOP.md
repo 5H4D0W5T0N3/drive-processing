@@ -42,8 +42,8 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | Interface | SAS or SATA |
 | Speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
 | RPM | Spin speed. Solid state drives leave this blank |
-| GBW | Gigabytes written over the life of the drive |
-| PWR HRS | Power-on hours |
+| TBW | Terabytes written over the life of the drive |
+| PWR Days | Power-on days |
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 
