@@ -1,9 +1,0 @@
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=Process mix of 512 and 520 byte drives
-Comment=Report each drive, then format 512-byte drives at 512 and 520-byte drives at 520
-Exec=sudo /home/lynxtek/Desktop/drive-processing/process-drives.sh
-Terminal=true
-Categories=System;
-StartupNotify=false

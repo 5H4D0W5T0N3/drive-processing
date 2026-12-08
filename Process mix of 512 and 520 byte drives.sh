@@ -4,6 +4,9 @@
 #   default: 512-byte drives stay 512, 520-byte drives stay 520
 #   --to-520: 512-byte drives are reformatted to 520-byte sectors
 # The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
+if [[ ! -t 1 ]] && command -v x-terminal-emulator >/dev/null 2>&1; then
+  exec x-terminal-emulator -e sudo -- "$0" "$@"
+fi
 set -euo pipefail
 export LC_ALL=C
 cd /

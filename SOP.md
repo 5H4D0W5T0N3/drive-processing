@@ -2,15 +2,15 @@
 
 This erases the drive. Everything on it will be gone.
 
-Open the `drive-processing` folder on the Desktop. Click one of the two files there. A terminal window opens and asks for the password.
+Open the `drive-processing` folder on the Desktop. Click one of the two script files. A terminal window opens and asks for the password.
 
-## Process mix of 512 and 520 byte drives
+## Process mix of 512 and 520 byte drives.sh
 
 Use this for a normal drive.
 
 A 512-byte drive stays 512. A 520-byte drive stays 520.
 
-## Block 512 byte drives to 520
+## Block 512 byte drives to 520.sh
 
 Use this only when a 512-byte drive must become a 520-byte drive. A drive that is already 520 is skipped.
 
