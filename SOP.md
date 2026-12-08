@@ -34,7 +34,7 @@ The window first shows the disk list. Then it shows one updating line per drive:
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 
-Do not unplug a drive until its progress says complete and the window says Finished.
+Do not unplug a drive until the window says all drives are formatted and ready to pull out. The window stays open until you press Enter.
 
 The two small boot SSDs are skipped. The script does not open them.
 

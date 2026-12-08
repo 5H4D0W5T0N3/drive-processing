@@ -56,6 +56,13 @@ say() {
   STATUS_LINES=0
 }
 
+hold_window() {
+  if [[ -t 0 && -t 1 ]]; then
+    printf '\nPress Enter to close this window.\n'
+    read -r _
+  fi
+}
+
 desktop_user() {
   local name=""
   if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
@@ -798,6 +805,7 @@ main() {
   local disk
   if [[ ${#ROOT_DISKS[@]} -eq 0 ]]; then
     say "Refusing to continue: could not identify the boot disk."
+    hold_window
     exit 1
   fi
   say "Boot disks: ${!ROOT_DISKS[*]}"
@@ -812,6 +820,7 @@ main() {
   shopt -u nullglob
   if [[ ${#disks[@]} -eq 0 ]]; then
     say "No sd disks found."
+    hold_window
     exit 0
   fi
   set -f
@@ -849,6 +858,7 @@ main() {
     else
       say "No 512-byte or 520-byte data drives to process."
     fi
+    hold_window
     exit 0
   fi
   if [[ ${#EXCLUDED_DEVS[@]} -gt 0 ]]; then
@@ -907,6 +917,7 @@ main() {
 
   if [[ "$report_ok" -ne 1 || ${#SELECTED[@]} -ne ${#chosen_names[@]} ]]; then
     say "FAIL: a selected drive has no usable serial. Formatting nothing."
+    hold_window
     exit 1
   fi
 
@@ -969,6 +980,7 @@ main() {
   done
 
   if [[ "$report_ok" -ne 1 ]]; then
+    hold_window
     exit 1
   fi
 
@@ -978,16 +990,19 @@ main() {
   for serial in "${SELECTED[@]}"; do
     if ! resolved=$(find_dev_by_serial "$serial"); then
       say "FAIL ${serial} disappeared before format. Formatting nothing."
+      hold_window
       exit 1
     fi
     resolved_reason=$(skip_reason "$resolved")
     if [[ -n "$resolved_reason" ]]; then
       say "FAIL ${serial} is now /dev/${resolved} and is excluded (${resolved_reason}). Formatting nothing."
+      hold_window
       exit 1
     fi
     lbs=$(tr -d '[:space:]' < "/sys/block/${resolved}/queue/logical_block_size")
     if ! size_allowed "$lbs"; then
       say "FAIL ${serial} logical block size is ${lbs}. Formatting nothing."
+      hold_window
       exit 1
     fi
     target=$(format_size_for "$lbs")
@@ -1030,10 +1045,14 @@ main() {
   draw
   printf '\n'
   if [[ "$final" -eq 0 ]]; then
-    say "Finished. Reports: ${REP_DIR}  Logs: ${LOG_DIR}"
+    say "All drives are formatted and ready to pull out."
+    say "Reports: ${REP_DIR}"
+    say "Logs: ${LOG_DIR}"
   else
-    say "Finished with format errors. Logs: ${LOG_DIR}"
+    say "Some drives failed. Do not pull a drive whose progress says failed."
+    say "Logs: ${LOG_DIR}"
   fi
+  hold_window
   waited=$final
   return "$waited"
 }
