@@ -45,7 +45,7 @@ The same facts are written at the top of that drive's text file. The text file a
 
 Do not unplug a drive until the window says all drives are formatted and ready to pull out. The window stays open until you press Enter. The drive list updates the same lines. It does not print a new copy of the list each time a report is saved.
 
-The two small boot SSDs are skipped. The script does not open them.
+The two small boot SSDs are skipped. The script does not open them. Extra SAS drives in the rear flex bay are included with the front drives.
 
 ## Where the report goes
 
