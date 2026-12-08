@@ -1080,7 +1080,7 @@ main() {
     fi
     local excluded_dev
     for excluded_dev in "${EXCLUDED_DEVS[@]+"${EXCLUDED_DEVS[@]}"}"; do
-      if grep -F -q "$excluded_dev" "$report"; then
+      if grep -E -q "${excluded_dev}([^[:alpha:]]|$)" "$report"; then
         note_status "$serial" "report:failed"
         draw
         say "FAIL report for ${serial} still mentions boot/OS device ${excluded_dev}. Formatting nothing."
