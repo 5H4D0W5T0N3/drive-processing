@@ -376,6 +376,7 @@ save_drive_facts() {
   printf '%s\n' "$(drive_transport "$name")" > "${META}/bus-${serial}"
   printf '%s\n' "$(drive_speed "$name")" > "${META}/speed-${serial}"
   printf '%s\n' "$(drive_rpm "$name")" > "${META}/rpm-${serial}"
+  printf '%s\n' "-" > "${META}/health-${serial}"
 }
 
 enrich_dell_pn() {
@@ -394,6 +395,29 @@ enrich_dell_pn() {
   ' "$body" || true)
   if [[ -n "$pn" ]]; then
     printf '%s\n' "$pn" > "${META}/dell-${serial}"
+  fi
+  local health
+  health=$(awk '
+    /Health/ && /%/ {
+      line = $0
+      if (match(line, /[0-9]+[[:space:]]*%/)) {
+        pct = substr(line, RSTART, RLENGTH)
+        gsub(/[[:space:]]/, "", pct)
+        label = ""
+        if (match(line, /\([^)]+\)/)) {
+          label = substr(line, RSTART + 1, RLENGTH - 2)
+        }
+        if (length(label) > 0) {
+          print pct " " label
+        } else {
+          print pct
+        }
+        exit
+      }
+    }
+  ' "$body" || true)
+  if [[ -n "$health" ]]; then
+    printf '%s\n' "$health" > "${META}/health-${serial}"
   fi
 }
 
@@ -537,13 +561,14 @@ meta_value() {
 status_row() {
   local serial=$1 st
   st=$(<"${META}/status-${serial}")
-  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-5s %-6s %s' \
+  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-16s %-12s %-20s %-5s %-6s %s' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
     "$(meta_value "$serial" now)" \
     "$(meta_value "$serial" to)" \
     "$(report_written "$st")" \
     "$(format_status "$st")" \
+    "$(meta_value "$serial" health)" \
     "$(meta_value "$serial" dell)" \
     "$(meta_value "$serial" model)" \
     "$(meta_value "$serial" bus)" \
@@ -566,9 +591,9 @@ note_status() {
 
 draw() {
   local serial line prev new_lines=0 header
-  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-5s %-6s %s' \
+  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-16s %-12s %-20s %-5s %-6s %s' \
     bay serial "sector now" "converting sector to" report progress \
-    "dell part" model "SAS/SATA" speed rpm)
+    health "dell part" model "SAS/SATA" speed rpm)
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
@@ -692,6 +717,7 @@ write_report() {
     printf 'Interface: %s\n' "$(meta_value "$serial" bus)"
     printf 'Link-Speed: %s\n' "$(meta_value "$serial" speed)"
     printf 'RPM: %s\n' "$(meta_value "$serial" rpm)"
+    printf 'Health: %s\n' "$(meta_value "$serial" health)"
     printf 'Bay: %s\n' "$(meta_value "$serial" bay)"
     printf 'Sector-Now: %s\n' "$(meta_value "$serial" now)"
     printf 'Converting-Sector-To: %s\n' "$(meta_value "$serial" to)"

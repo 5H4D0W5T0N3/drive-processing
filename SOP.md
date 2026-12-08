@@ -28,12 +28,13 @@ The window first shows the disk list. Then it shows one updating line per drive:
 
 | Column | Meaning |
 | --- | --- |
-| bay | Slot number on the server backplane |
+| bay | The SCSI number Linux gave that drive. On this server the front drives start at 28, not at slot 0 |
 | serial | Drive serial number. This is also the report file name |
 | sector now | Sector size the drive has right now |
 | converting sector to | Sector size it will be formatted to |
 | report | yes after that drive's report file is written |
 | progress | Percent done, then complete |
+| health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read |
 | dell part | Dell part number, or a dash if the drive does not say |
 | model | Drive model number |
 | SAS/SATA | How the drive is connected |
