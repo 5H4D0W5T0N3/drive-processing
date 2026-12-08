@@ -4,8 +4,13 @@
 #   default: 512-byte drives stay 512, 520-byte drives stay 520
 #   --to-520: 512-byte drives are reformatted to 520-byte sectors
 # The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
-if [[ ! -t 1 ]] && command -v x-terminal-emulator >/dev/null 2>&1; then
-  exec x-terminal-emulator -e sudo -- "$0" "$@"
+# A double-click from the file manager is not root and may have no terminal.
+if [[ "${EUID}" -ne 0 ]]; then
+  if [[ -t 1 ]]; then
+    exec sudo -- "$0" "$@"
+  elif command -v x-terminal-emulator >/dev/null 2>&1; then
+    exec x-terminal-emulator -e sudo -- "$0" "$@"
+  fi
 fi
 set -euo pipefail
 export LC_ALL=C
@@ -516,7 +521,7 @@ meta_value() {
 status_row() {
   local serial=$1 st
   st=$(<"${META}/status-${serial}")
-  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-22s %-5s %-6s %s' \
+  printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-5s %-6s %s' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
     "$(meta_value "$serial" now)" \
@@ -525,7 +530,6 @@ status_row() {
     "$(format_status "$st")" \
     "$(meta_value "$serial" dell)" \
     "$(meta_value "$serial" model)" \
-    "$(meta_value "$serial" wwn)" \
     "$(meta_value "$serial" bus)" \
     "$(meta_value "$serial" speed)" \
     "$(meta_value "$serial" rpm)"
@@ -546,9 +550,9 @@ note_status() {
 
 draw() {
   local serial line prev new_lines=0 header
-  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-22s %-5s %-6s %s' \
+  header=$(printf '%-4s %-18s %-11s %-22s %-7s %-12s %-12s %-20s %-5s %-6s %s' \
     bay serial "sector now" "converting sector to" report progress \
-    "dell part" model "world wide number" "SAS/SATA" speed rpm)
+    "dell part" model "SAS/SATA" speed rpm)
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
