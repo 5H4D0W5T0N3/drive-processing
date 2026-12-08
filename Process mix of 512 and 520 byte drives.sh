@@ -3,6 +3,7 @@
 # format those drives in parallel.
 #   default: 512-byte drives stay 512, 520-byte drives stay 520
 #   --to-520: 512-byte drives are reformatted to 520-byte sectors
+#   --to-512: 520-byte drives are reformatted to 512-byte sectors
 # The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
 # A double-click from the file manager is not root and may have no terminal.
 if [[ "${EUID}" -ne 0 ]]; then
@@ -37,9 +38,10 @@ declare -A ROOT_BDFS=()
 NODEVS=""
 
 usage() {
-  printf 'Usage: sudo %s [--to-520] [--dry-run]\n' "$0" >&2
+  printf 'Usage: sudo %s [--to-520 | --to-512] [--dry-run]\n' "$0" >&2
   printf '  default    report, then format 512-byte drives at 512 and 520-byte drives at 520\n' >&2
-  printf '  --to-520   report, then reformat 512-byte drives to 520-byte sectors\n' >&2
+  printf '  --to-520   report, then reformat every 512-byte data drive to 520-byte sectors\n' >&2
+  printf '  --to-512   report, then reformat every 520-byte data drive to 512-byte sectors\n' >&2
   printf '  --dry-run  write the reports, then run sg_format --dry-run --format\n' >&2
 }
 
@@ -240,20 +242,20 @@ skip_reason() {
 
 size_allowed() {
   local lbs=$1
-  if [[ "$MODE" == "to520" ]]; then
-    [[ "$lbs" == "512" ]]
-  else
-    [[ "$lbs" == "512" || "$lbs" == "520" ]]
-  fi
+  case "$MODE" in
+    to520) [[ "$lbs" == "512" ]] ;;
+    to512) [[ "$lbs" == "520" ]] ;;
+    *) [[ "$lbs" == "512" || "$lbs" == "520" ]] ;;
+  esac
 }
 
 format_size_for() {
   local lbs=$1
-  if [[ "$MODE" == "to520" ]]; then
-    printf '520'
-  else
-    printf '%s' "$lbs"
-  fi
+  case "$MODE" in
+    to520) printf '520' ;;
+    to512) printf '512' ;;
+    *) printf '%s' "$lbs" ;;
+  esac
 }
 
 drive_bay() {
@@ -763,6 +765,7 @@ main() {
     case "$1" in
       --dry-run) DRY_RUN=1 ;;
       --to-520) MODE="to520" ;;
+      --to-512) MODE="to512" ;;
       -h|--help) usage; exit 0 ;;
       *) usage; exit 2 ;;
     esac
@@ -853,11 +856,11 @@ main() {
   done
 
   if [[ ${#chosen_names[@]} -eq 0 ]]; then
-    if [[ "$MODE" == "to520" ]]; then
-      say "No 512-byte data drives to reformat to 520."
-    else
-      say "No 512-byte or 520-byte data drives to process."
-    fi
+    case "$MODE" in
+      to520) say "No 512-byte data drives to reformat to 520." ;;
+      to512) say "No 520-byte data drives to reformat to 512." ;;
+      *) say "No 512-byte or 520-byte data drives to process." ;;
+    esac
     hold_window
     exit 0
   fi

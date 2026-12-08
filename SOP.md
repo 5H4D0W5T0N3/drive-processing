@@ -12,7 +12,15 @@ A 512-byte drive stays 512. A 520-byte drive stays 520.
 
 ## Block 512 byte drives to 520.sh
 
-Use this only when a 512-byte drive must become a 520-byte drive. A drive that is already 520 is skipped.
+Use this when every 512-byte data drive must become a 520-byte drive. A drive that is already 520 is skipped. The boot drives are skipped.
+
+Changing the sector size is the format. You do not format the drive first. This one step erases the drive and sets the new sector size.
+
+## Block 520 byte drives to 512.sh
+
+Use this when every 520-byte data drive must become a 512-byte drive. A drive that is already 512 is skipped. The boot drives are skipped.
+
+Same rule: this one step erases the drive and sets it to 512. No separate format first.
 
 ## What you see
 
