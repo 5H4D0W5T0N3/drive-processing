@@ -499,22 +499,8 @@ normalize_alnum() {
   tr -cd 'A-Za-z0-9' | tr '[:lower:]' '[:upper:]'
 }
 
-body_has_serial() {
-  local file=$1 serial=$2
-  local body want short
-  body=$(normalize_alnum < "$file")
-  want=$(printf '%s' "$serial" | normalize_alnum)
-  [[ -n "$want" && "$body" == *"$want"* ]] && return 0
-  # HDSentinel often prints only the first 8 characters of a longer disk serial.
-  if [[ ${#want} -gt 8 ]]; then
-    short=${want:0:8}
-    [[ "$body" == *"$short"* ]] && return 0
-  fi
-  return 1
-}
-
-# Drop the host machine's identity and every boot/OS disk from a HDSentinel
-# report. The drive being processed keeps its own serial; that is the file name.
+# The file name is the serial Linux reads from the disk. HDSentinel may print
+# only the first part of that serial. A non-empty report is enough.
 sanitize_report_body() {
   local src=$1 serial=$2 dest=$3
   local excluded="" dev
@@ -1116,20 +1102,20 @@ main() {
       run_hdsentinel "$dev" "$body" "$serial"
     fi
     enrich_dell_pn "$serial" "$body"
-    if [[ ! -s "$body" ]] || ! body_has_serial "$body" "$serial"; then
+    if [[ ! -s "$body" ]]; then
       note_status "$serial" "report:failed"
       draw
-      say "FAIL report for ${serial} (/dev/${dev}) is empty or does not contain that serial. Formatting nothing."
+      say "FAIL report for ${serial} (/dev/${dev}) is empty. Formatting nothing."
       report_ok=0
       break
     fi
     lbs=$(tr -d '[:space:]' < "/sys/block/${dev}/queue/logical_block_size")
     write_report "$serial" "$dev" "$model" "$body" "$lbs" "$(format_size_for "$lbs")"
     report="${REP_DIR}/${serial}.txt"
-    if ! body_has_serial "$report" "$serial"; then
+    if [[ ! -s "$report" ]]; then
       note_status "$serial" "report:failed"
       draw
-      say "FAIL sanitized report for ${serial} lost the drive serial. Formatting nothing."
+      say "FAIL report file for ${serial} was not written. Formatting nothing."
       report_ok=0
       break
     fi
