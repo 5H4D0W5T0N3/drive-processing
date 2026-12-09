@@ -32,13 +32,13 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | --- | --- |
 | Bay | The SCSI number Linux gave that drive. On this server the front drives start at 28, not at slot 0 |
 | Serial | Drive serial number. This is also the report file name |
-| Sector now | Sector size the drive has right now |
-| Sector to | Sector size it will be formatted to |
+| Sector | Size now, then the size it will be formatted to, such as 512 --> 512 |
 | Report | yes after that drive's report file is written |
 | Progress | Percent done, then complete |
 | Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read |
-| DPN | Dell part number, or a dash if the drive does not say |
+| PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
+| Capacity | Drive capacity, such as 279.4G |
 | Interface | SAS or SATA |
 | Speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
 | RPM | Spin speed. Solid state drives leave this blank |

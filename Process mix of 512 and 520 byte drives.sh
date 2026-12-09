@@ -364,7 +364,13 @@ print("-" if rpm <= 1 else rpm)
 ' "$page"
 }
 
-drive_dell_pn() {
+drive_capacity() {
+  local name=$1 size=""
+  size=$(lsblk -dn -o SIZE "/dev/${name}" 2>/dev/null | awk 'NF {print; exit}')
+  printf '%s' "${size:--}"
+}
+
+drive_part_number() {
   local name=$1
   python3 -c '
 import pathlib, re, sys
@@ -374,7 +380,7 @@ if base.is_dir():
     for page in base.glob("vpd_pg*"):
         blob.append("".join(chr(x) if 32 <= x < 127 else "\n" for x in page.read_bytes()))
 text = "\n".join(blob)
-match = re.search(r"(?:Dell\s*)?(?:P/?N|Part\s*Number)\s*[:#]?\s*([A-Z0-9]{5,10})", text, re.I)
+match = re.search(r"(?:Dell\s*)?(?:P/?N|Part\s*Number)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,15})", text, re.I)
 print(match.group(1) if match else "-")
 ' "$name"
 }
@@ -385,11 +391,12 @@ save_drive_facts() {
   printf '%s\n' "$(drive_bay "$name")" > "${META}/bay-${serial}"
   printf '%s\n' "$lbs" > "${META}/now-${serial}"
   printf '%s\n' "$(format_size_for "$lbs")" > "${META}/to-${serial}"
-  printf '%s\n' "$(drive_dell_pn "$name")" > "${META}/dell-${serial}"
+  printf '%s\n' "$(drive_part_number "$name")" > "${META}/pn-${serial}"
   printf '%s\n' "$(drive_wwn "$name")" > "${META}/wwn-${serial}"
   printf '%s\n' "$(drive_transport "$name")" > "${META}/bus-${serial}"
   printf '%s\n' "$(drive_speed "$name")" > "${META}/speed-${serial}"
   printf '%s\n' "$(drive_rpm "$name")" > "${META}/rpm-${serial}"
+  printf '%s\n' "$(drive_capacity "$name")" > "${META}/capacity-${serial}"
   printf '%s\n' "-" > "${META}/health-${serial}"
   printf '%s\n' "-" > "${META}/tbw-${serial}"
   printf '%s\n' "-" > "${META}/pwrdays-${serial}"
@@ -409,8 +416,8 @@ enrich_dell_pn() {
       }
     }
   ' "$body" || true)
-  if [[ -n "$pn" ]]; then
-    printf '%s\n' "$pn" > "${META}/dell-${serial}"
+  if [[ -n "$pn" && "$pn" != "-" ]]; then
+    printf '%s\n' "$pn" > "${META}/pn-${serial}"
   fi
   local health
   health=$(awk '
@@ -605,18 +612,20 @@ meta_value() {
 }
 
 status_row() {
-  local serial=$1 st
+  local serial=$1 st now to
   st=$(<"${META}/status-${serial}")
-  printf '%-4s %-18s %-11s %-10s %-7s %-12s %-16s %-8s %-20s %-9s %-6s %-6s %-8s %s' \
+  now=$(meta_value "$serial" now)
+  to=$(meta_value "$serial" to)
+  printf '%s\x1f' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
-    "$(meta_value "$serial" now)" \
-    "$(meta_value "$serial" to)" \
+    "${now} --> ${to}" \
     "$(report_written "$st")" \
     "$(format_status "$st")" \
     "$(meta_value "$serial" health)" \
-    "$(meta_value "$serial" dell)" \
+    "$(meta_value "$serial" pn)" \
     "$(meta_value "$serial" model)" \
+    "$(meta_value "$serial" capacity)" \
     "$(meta_value "$serial" bus)" \
     "$(meta_value "$serial" speed)" \
     "$(meta_value "$serial" rpm)" \
@@ -638,30 +647,77 @@ note_status() {
 }
 
 draw() {
-  local serial line prev new_lines=0 header
-  header=$(printf '%-4s %-18s %-11s %-10s %-7s %-12s %-16s %-8s %-20s %-9s %-6s %-6s %-8s %s' \
-    Bay Serial "Sector now" "Sector to" Report Progress \
-    Health DPN Model Interface Speed RPM TBW "PWR Days")
+  local -a headers=(
+    Bay Serial Sector Report Progress Health PN Model Capacity
+    Interface Speed RPM TBW "PWR Days"
+  )
+  local serial line prev new_lines=0 i width rule cells_line
+  local -a widths=()
+  local -a lines=()
+  for i in "${!headers[@]}"; do
+    widths[$i]=${#headers[$i]}
+  done
+  local -a cells=()
+  local IFS
+  for serial in "${SELECTED[@]}"; do
+    IFS=$'\x1f'
+    read -r -a cells <<< "$(status_row "$serial")"
+    IFS=$' \t\n'
+    if [[ ${#cells[@]} -gt 0 && -z "${cells[-1]}" ]]; then
+      unset 'cells[-1]'
+    fi
+    for i in "${!cells[@]}"; do
+      width=${#cells[$i]}
+      if [[ "$width" -gt "${widths[$i]:-0}" ]]; then
+        widths[$i]=$width
+      fi
+    done
+  done
+  render_row() {
+    local -a cells=("$@")
+    local i out=""
+    for i in "${!cells[@]}"; do
+      [[ "$i" -gt 0 ]] && out+="  "
+      out+=$(printf '%-*s' "${widths[$i]}" "${cells[$i]}")
+    done
+    printf '%s' "$out"
+  }
+  local rendered_header rendered_rule
+  rendered_header=$(render_row "${headers[@]}")
+  rendered_rule=$(printf '%*s' "${#rendered_header}" '' | tr ' ' '─')
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
   if [[ -t 1 ]]; then
-    printf '\033[2K%s\n' "$header"
-    new_lines=$((new_lines + 1))
+    printf '\033[2K%s\n' "$rendered_header"
+    printf '\033[2K%s\n' "$rendered_rule"
+    new_lines=2
   fi
+  local row_index=0 row_count=${#SELECTED[@]}
   for serial in "${SELECTED[@]}"; do
-    line=$(status_row "$serial")
+    IFS=$'\x1f'
+    read -r -a cells <<< "$(status_row "$serial")"
+    IFS=$' \t\n'
+    if [[ ${#cells[@]} -gt 0 && -z "${cells[-1]}" ]]; then
+      unset 'cells[-1]'
+    fi
+    cells_line=$(render_row "${cells[@]}")
+    row_index=$((row_index + 1))
     if [[ -t 1 ]]; then
-      printf '\033[2K%s\n' "$line"
+      printf '\033[2K%s\n' "$cells_line"
       new_lines=$((new_lines + 1))
+      if [[ "$row_index" -lt "$row_count" ]]; then
+        printf '\033[2K%s\n' "$rendered_rule"
+        new_lines=$((new_lines + 1))
+      fi
     else
       prev=""
       if [[ -f "${META}/shown-${serial}" ]]; then
         prev=$(<"${META}/shown-${serial}")
       fi
-      if [[ "$line" != "$prev" ]]; then
-        printf '%s\n' "$line"
-        printf '%s' "$line" > "${META}/shown-${serial}"
+      if [[ "$cells_line" != "$prev" ]]; then
+        printf '%s\n' "$cells_line"
+        printf '%s' "$cells_line" > "${META}/shown-${serial}"
       fi
     fi
   done
@@ -760,7 +816,8 @@ write_report() {
     printf 'Drive-Serial: %s\n' "$serial"
     printf 'Device: /dev/%s\n' "$dev"
     printf 'Model-Number: %s\n' "$(meta_value "$serial" model)"
-    printf 'Dell-Part-Number: %s\n' "$(meta_value "$serial" dell)"
+    printf 'PN: %s\n' "$(meta_value "$serial" pn)"
+    printf 'Capacity: %s\n' "$(meta_value "$serial" capacity)"
     printf 'World-Wide-Number: %s\n' "$(meta_value "$serial" wwn)"
     printf 'Interface: %s\n' "$(meta_value "$serial" bus)"
     printf 'Link-Speed: %s\n' "$(meta_value "$serial" speed)"
@@ -769,8 +826,7 @@ write_report() {
     printf 'PWR-Days: %s\n' "$(meta_value "$serial" pwrdays)"
     printf 'Health: %s\n' "$(meta_value "$serial" health)"
     printf 'Bay: %s\n' "$(meta_value "$serial" bay)"
-    printf 'Sector-Now: %s\n' "$(meta_value "$serial" now)"
-    printf 'Converting-Sector-To: %s\n' "$(meta_value "$serial" to)"
+    printf 'Sector: %s --> %s\n' "$(meta_value "$serial" now)" "$(meta_value "$serial" to)"
     printf '========================================\n'
     cat "$clean"
   } > "$report"
