@@ -501,10 +501,16 @@ normalize_alnum() {
 
 body_has_serial() {
   local file=$1 serial=$2
-  local body want
+  local body want short
   body=$(normalize_alnum < "$file")
   want=$(printf '%s' "$serial" | normalize_alnum)
-  [[ -n "$want" && "$body" == *"$want"* ]]
+  [[ -n "$want" && "$body" == *"$want"* ]] && return 0
+  # HDSentinel often prints only the first 8 characters of a longer disk serial.
+  if [[ ${#want} -gt 8 ]]; then
+    short=${want:0:8}
+    [[ "$body" == *"$short"* ]] && return 0
+  fi
+  return 1
 }
 
 # Drop the host machine's identity and every boot/OS disk from a HDSentinel
@@ -684,7 +690,7 @@ draw() {
   }
   local rendered_header rendered_rule
   rendered_header=$(render_row "${headers[@]}")
-  rendered_rule=$(printf '%*s' "${#rendered_header}" '' | tr ' ' '─')
+  rendered_rule=$(printf '%*s' "${#rendered_header}" '' | tr ' ' '-')
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
