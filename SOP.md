@@ -14,13 +14,13 @@ A 512-byte drive stays 512. A 520-byte drive stays 520.
 
 ## Block all drives to 520.sh
 
-Use this when every data drive must be 520 bytes per sector. A 512-byte drive becomes 520. A drive that is already 520 is formatted again at 520. The boot drives are skipped.
+Use this when every data drive must be 520 bytes per sector. A 512-byte drive becomes 520. A drive that is already 520 is formatted again at 520. The operating system disks are skipped.
 
 Changing the sector size is the format. You do not format the drive first. This one step erases the drive and sets the new sector size.
 
 ## Block all drives to 512.sh
 
-Use this when every data drive must be 512 bytes per sector. A 520-byte drive becomes 512. A drive that is already 512 is formatted again at 512. The boot drives are skipped.
+Use this when every data drive must be 512 bytes per sector. A 520-byte drive becomes 512. A drive that is already 512 is formatted again at 512. The operating system disks are skipped.
 
 Same rule: this one step erases the drive and sets it to 512. No separate format first.
 
@@ -56,7 +56,11 @@ When the batch finishes, drives with errors are listed again: bay, serial, healt
 
 Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. The window stays open until you press Enter. A line of plain dashes separates each drive.
 
-The two small boot SSDs are skipped. The script does not open them. Extra SAS drives in the rear flex bay are included with the front drives.
+The disk this computer booted from is skipped. Every other disk in the RAID that holds that system is skipped too. On this server those are the two small SSDs on the BOSS card. The script does not open them. A data drive that used to sit in some other RAID is still processed. Extra SAS drives in the rear flex bay are included with the front drives.
+
+## Update scripts.sh
+
+Click this to bring over script changes from the main machine. If a format is running, the window waits until that format finishes, then downloads the latest scripts. You can also run `git pull` in this folder.
 
 ## Where the report goes
 

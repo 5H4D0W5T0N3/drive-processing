@@ -4,7 +4,9 @@
 #   default: 512-byte drives stay 512, 520-byte drives stay 520
 #   --to-520: every data drive is formatted to 520. A 512 becomes 520. A 520 is formatted again at 520.
 #   --to-512: every data drive is formatted to 512. A 520 becomes 512. A 512 is formatted again at 512.
-# The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
+# The BOSS card (PCI 1b4b:9230), the disk Linux booted from, and every disk in
+# that operating-system RAID are never opened. Other disks on the same
+# controller are data drives and are still processed.
 # A double-click from the file manager is not root and may have no terminal.
 # The status table is about 200 columns and, with a line between drives, about
 # 58 rows for 26 drives. Pick the largest DejaVu Sans Mono size that fits both
@@ -83,7 +85,7 @@ declare -a SELECTED=()
 declare -a WORKER_PIDS=()
 declare -a EXCLUDED_DEVS=()
 declare -A ROOT_DISKS=()
-declare -A ROOT_BDFS=()
+declare -A SEEN_OS=()
 NODEVS=""
 
 usage() {
@@ -219,8 +221,56 @@ read_controller() {
   return 1
 }
 
+# Follow a mounted device down to the physical disk. A partition, LVM volume,
+# or RAID device contributes its member disks. An empty slaves directory means
+# the device itself is the disk.
+add_os_device() {
+  local dev="$1" base slave slave_name pk found
+  [[ -n "$dev" ]] || return 0
+  dev=${dev#/dev/}
+  if [[ "$dev" == */* ]]; then
+    base=$(basename "$(readlink -f "/dev/${dev}" 2>/dev/null || printf '/dev/%s' "$dev")")
+  else
+    base=$dev
+  fi
+  [[ -n "$base" ]] || return 0
+  [[ -n "${SEEN_OS[$base]:-}" ]] && return 0
+  SEEN_OS["$base"]=1
+
+  if [[ -d "/sys/block/${base}/slaves" ]]; then
+    found=0
+    for slave in "/sys/block/${base}/slaves"/*; do
+      slave_name=$(basename "$slave")
+      [[ "$slave_name" == "*" ]] && break
+      [[ -e "$slave" ]] || continue
+      found=1
+      add_os_device "$slave_name"
+    done
+    if [[ "$found" -eq 1 ]]; then
+      return 0
+    fi
+  fi
+
+  if [[ -d "/sys/block/${base}" ]]; then
+    case "$base" in
+      sd*|nvme*|vd*|hd*|mmcblk*) ROOT_DISKS["$base"]=1 ;;
+    esac
+    return 0
+  fi
+
+  if [[ -e "/sys/class/block/${base}" ]]; then
+    pk=$(lsblk -no PKNAME "/dev/${base}" 2>/dev/null | awk 'NF {print; exit}' || true)
+    if [[ -n "$pk" && "$pk" != "$base" ]]; then
+      add_os_device "$pk"
+    fi
+  fi
+}
+
 collect_boot_disks() {
-  local line name pk type mnt ptype pflags disk system target src pkname base ctrl bdf
+  local line name pk type mnt ptype pflags system target src seen
+  for seen in "${!SEEN_OS[@]}"; do
+    unset "SEEN_OS[$seen]"
+  done
   while IFS= read -r line; do
     name=$(field NAME "$line")
     pk=$(field PKNAME "$line")
@@ -230,62 +280,50 @@ collect_boot_disks() {
     pflags=$(field PARTFLAGS "$line")
     ptype=${ptype,,}
     pflags=${pflags,,}
-    disk=""
-    if [[ "$type" == "disk" ]]; then
-      disk=$name
-    elif [[ -n "$pk" ]]; then
-      disk=$pk
-    fi
-    [[ "$disk" == sd* ]] || continue
     system=0
     case "$mnt" in
-      /|/boot|/boot/*|/usr|/usr/*|/var|/var/*) system=1 ;;
+      /|/boot|/boot/*|/usr|/usr/*|/var|/var/*|'[SWAP]') system=1 ;;
     esac
     if [[ "$system" -eq 1 || "$ptype" == "$ESP_GUID" || "$ptype" == "$BIOS_BOOT_GUID" || "$pflags" == *esp* || "$pflags" == *boot* ]]; then
-      ROOT_DISKS["$disk"]=1
+      case "$type" in
+        disk|raid|lvm|crypt|mpath) add_os_device "$name" ;;
+        *)
+          if [[ -n "$pk" ]]; then
+            add_os_device "$pk"
+          else
+            add_os_device "$name"
+          fi
+          ;;
+      esac
     fi
   done < <(lsblk -P -o NAME,PKNAME,TYPE,MOUNTPOINT,PARTTYPE,PARTFLAGS)
 
   for target in / /boot /boot/efi; do
     src=$(findmnt -no SOURCE "$target" 2>/dev/null || true)
-    [[ -z "$src" ]] && continue
-    pkname=$(lsblk -no PKNAME "$src" 2>/dev/null | awk 'NF {print; exit}' || true)
-    if [[ -n "$pkname" ]]; then
-      ROOT_DISKS["$pkname"]=1
-    else
-      base=${src##*/}
-      if [[ -e "/sys/block/${base}" ]]; then
-        ROOT_DISKS["$base"]=1
-      fi
-    fi
+    [[ -z "$src" || "$src" != /dev/* ]] && continue
+    add_os_device "$src"
   done
 
-  for disk in "${!ROOT_DISKS[@]}"; do
-    if ctrl=$(read_controller "$disk"); then
-      bdf=${ctrl##* }
-      ROOT_BDFS["$bdf"]=1
-    fi
-  done
+  while IFS= read -r src; do
+    [[ -z "$src" || "$src" != /dev/* ]] && continue
+    add_os_device "$src"
+  done < <(findmnt -nro SOURCE -t swap 2>/dev/null || true)
 }
 
 skip_reason() {
   local name=$1
-  local ctrl id bdf lbs rem joined="" reason
+  local ctrl id lbs rem joined="" reason
   local -a reasons=()
   if ! ctrl=$(read_controller "$name"); then
     printf 'no-storage-controller'
     return 0
   fi
   id=${ctrl%% *}
-  bdf=${ctrl##* }
   if [[ "$id" == "$BOSS_ID" ]]; then
     reasons+=("boss-controller ${BOSS_ID}")
   fi
   if [[ -n "${ROOT_DISKS[$name]:-}" ]]; then
     reasons+=("boot-disk")
-  fi
-  if [[ -n "${ROOT_BDFS[$bdf]:-}" ]]; then
-    reasons+=("same-controller-as-boot ${bdf}")
   fi
   rem=$(tr -d '[:space:]' < "/sys/block/${name}/removable")
   if [[ "$rem" == "1" ]]; then
@@ -1467,7 +1505,6 @@ main() {
     exit 1
   fi
   say "Boot disks: ${!ROOT_DISKS[*]}"
-  say "Boot controllers: ${!ROOT_BDFS[*]}"
   gap
 
   # Drives on the backplane show up one after another. Wait until no new
