@@ -34,21 +34,21 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | Serial | Drive serial number. This is also the report file name |
 | Sector | Size now, then the size it will be formatted to, such as 512 --> 512 |
 | Report | yes after that drive's report file is written |
-| Progress | Percent done, then complete. A percent is yellow. A clean complete is green. Failed, or complete with errors, is red |
-| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% Excellent is green. Any other percent is yellow |
+| Progress | Percent done, then complete. Yellow while it is running. Green when the format finishes clean. Red when the drive could not format |
+| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow |
 | PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
-| Capacity | Drive capacity, such as 279.4G |
+| Capacity | Drive capacity. Linux's size when it has one, such as 931.5G. When Linux shows 0B, the size from the drive report, such as 1.2T |
 | Interface | SAS or SATA |
 | Speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
 | RPM | Spin speed. Solid state drives leave this blank |
 | TBW | Terabytes written over the life of the drive |
 | PWR Days | Power-on days |
-| Error | The error the drive reported, or a dash when it reported none. Red means an error. A green dash means none |
+| Error | A dash unless the drive could not format. Red means it could not format. A green dash means the format was not stopped |
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 
-Each column has its own color so the row is easy to scan. Bay is blue. Serial is magenta. The other columns use cyan, white, and brighter shades of those colors.
+The row uses four colors. White is the drive facts. Yellow is work still running, health that is not 100%, or a size Linux could not read. Green is a clean finish, 100% health, and a format that was not stopped. Red means the drive could not format.
 
 Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format.
 

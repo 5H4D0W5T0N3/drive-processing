@@ -391,6 +391,111 @@ drive_capacity() {
   printf '%s' "${size:--}"
 }
 
+capacity_is_blank() {
+  case "$1" in
+    ""|"-"|"0"|"0B"|"0K"|"0M"|"0G"|"0T") return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Decimal units, so the 1,200,243,695,560-byte HGST shows as 1.2T.
+label_bytes() {
+  python3 -c '
+import sys
+n = int(sys.argv[1])
+if n <= 0:
+    raise SystemExit
+for scale, suffix in ((10**12, "T"), (10**9, "G"), (10**6, "M"), (10**3, "K")):
+    if n >= scale:
+        text = f"{n / scale:.1f}".rstrip("0").rstrip(".")
+        print(f"{text}{suffix}")
+        break
+else:
+    print(f"{n}B")
+' "$1"
+}
+
+capacity_from_report() {
+  local body=$1
+  python3 -c '
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+def num(pat):
+    match = re.search(pat, text, re.I)
+    if not match:
+        return None
+    return int(match.group(1).replace(",", ""))
+unformatted = num(r"Unformatted Capacity\s.*:\s*([0-9][0-9,]*)")
+if unformatted and unformatted > 0:
+    print(unformatted)
+    raise SystemExit
+sectors = num(r"Total Sectors\s.*:\s*([0-9][0-9,]*)")
+bps = num(r"Bytes Per Sector\s.*:\s*([0-9]+)")
+if sectors and bps and sectors > 0 and bps in (512, 520, 4096, 4160):
+    print(sectors * bps)
+    raise SystemExit
+mb = num(r"Total Size\s.*:\s*([0-9][0-9,]*)\s*MB")
+if mb and mb > 0:
+    print(mb * 1024 * 1024)
+' "$body"
+}
+
+report_sector_size() {
+  local body=$1
+  python3 -c '
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+match = re.search(r"Bytes Per Sector\s.*:\s*([0-9]+)", text)
+if not match:
+    raise SystemExit
+n = int(match.group(1))
+if n in (512, 520):
+    print(n)
+' "$body"
+}
+
+capacity_from_model() {
+  local model=$1 gb=""
+  if [[ "$model" =~ CLAR([0-9]{3,4}) ]]; then
+    gb="${BASH_REMATCH[1]}"
+  elif [[ "$model" =~ (^|[^A-Z0-9])ST(1000|1200|1600|1800|2000|3000|4000|6000|8000)([^0-9]|$) ]]; then
+    gb="${BASH_REMATCH[2]}"
+  elif [[ "$model" =~ EG0([0-9]{3}) ]]; then
+    gb="${BASH_REMATCH[1]}"
+  fi
+  [[ -n "$gb" ]] || return 0
+  gb=$((10#$gb))
+  label_bytes $((gb * 1000000000))
+}
+
+# Linux shows 0B, and logical block size 512, when it never read the capacity.
+# That is how a 520-byte drive looks. The report has the real size.
+note_reported_capacity() {
+  local serial=$1 name=$2 body=$3
+  local current bytes labeled="" sector kern_sectors
+  current=$(meta_value "$serial" capacity)
+  if capacity_is_blank "$current"; then
+    bytes=$(capacity_from_report "$body" || true)
+    if [[ -n "${bytes:-}" && "$bytes" != "0" ]]; then
+      labeled=$(label_bytes "$bytes")
+    fi
+    if [[ -z "$labeled" ]]; then
+      labeled=$(capacity_from_model "$(meta_value "$serial" model)")
+    fi
+    if [[ -n "$labeled" ]]; then
+      printf '%s\n' "$labeled" > "${META}/capacity-${serial}"
+    fi
+  fi
+  sector=$(report_sector_size "$body" || true)
+  kern_sectors=$(tr -d '[:space:]' < "/sys/block/${name}/size" 2>/dev/null || true)
+  if [[ "$sector" == "512" || "$sector" == "520" ]] && [[ "${kern_sectors:-0}" == "0" ]]; then
+    printf '%s\n' "$sector" > "${META}/disk-lbs-${name}"
+    printf '%s\n' "$sector" > "${META}/report-lbs-${serial}"
+    printf '%s\n' "$sector" > "${META}/now-${serial}"
+    printf '%s\n' "$(format_size_for "$sector")" > "${META}/to-${serial}"
+  fi
+}
+
 drive_part_number() {
   local name=$1
   python3 -c '
@@ -529,8 +634,17 @@ sanitize_report_body() {
     excluded+="${dev}"$'\n'
   done
   awk -v serial="$serial" -v excluded="$excluded" '
+    function disk_matches(text, n, i, tok, parts) {
+      if (index(text, serial) > 0) return 1
+      n = split(text, parts, /[^A-Za-z0-9._-]+/)
+      for (i = 1; i <= n; i++) {
+        tok = parts[i]
+        if (length(tok) >= 8 && index(serial, tok) == 1) return 1
+      }
+      return 0
+    }
     function flush_disk() {
-      if (disk != "" && index(disk, serial) > 0) {
+      if (disk != "" && disk_matches(disk)) {
         printf "%s", disk
       }
       disk = ""
@@ -840,15 +954,23 @@ harvest_errors() {
 
 error_brief() {
   local serial=$1
-  local file="${META}/err-${serial}" message joined=""
-  [[ -f "$file" ]] || { printf '%s' '-'; return 0; }
-  while IFS=$'\t' read -r _ _ _ message; do
-    [[ -n "$message" ]] || continue
-    if [[ -n "$joined" ]]; then
-      joined+="; "
-    fi
-    joined+="$message"
-  done < "$file"
+  local file="${META}/err-${serial}" code message joined="" status=""
+  if [[ -f "${META}/status-${serial}" ]]; then
+    status=$(<"${META}/status-${serial}")
+  fi
+  if [[ -f "$file" ]]; then
+    while IFS=$'\t' read -r _ code _ message; do
+      [[ -n "$message" ]] || continue
+      error_stops_format "$code" || continue
+      if [[ -n "$joined" ]]; then
+        joined+="; "
+      fi
+      joined+="$message"
+    done < "$file"
+  fi
+  if [[ -z "$joined" && "$status" == "format:failed" ]]; then
+    joined="unable to format"
+  fi
   if [[ -z "$joined" ]]; then
     printf '%s' '-'
     return 0
@@ -909,24 +1031,7 @@ note_status() {
 }
 
 column_color() {
-  case "$1" in
-    0) printf '\033[34m' ;;
-    1) printf '\033[35m' ;;
-    2) printf '\033[36m' ;;
-    3) printf '\033[94m' ;;
-    4) printf '\033[33m' ;;
-    5) printf '\033[32m' ;;
-    6) printf '\033[95m' ;;
-    7) printf '\033[96m' ;;
-    8) printf '\033[37m' ;;
-    9) printf '\033[97m' ;;
-    10) printf '\033[1;34m' ;;
-    11) printf '\033[1;35m' ;;
-    12) printf '\033[1;36m' ;;
-    13) printf '\033[93m' ;;
-    14) printf '\033[31m' ;;
-    *) printf '\033[37m' ;;
-  esac
+  printf '\033[37m'
 }
 
 cell_color() {
@@ -941,18 +1046,24 @@ cell_color() {
       ;;
     4)
       case "$text" in
-        *failed*|*aborted*|*error*) printf '\033[31m' ;;
-        *%*) printf '\033[33m' ;;
+        *failed*|*aborted*) printf '\033[31m' ;;
+        *has\ errors*|*%*|reading\ report|starting|arming) printf '\033[33m' ;;
         complete|dry-run\ done) printf '\033[32m' ;;
-        *) column_color "$col" ;;
+        *) printf '\033[37m' ;;
       esac
       ;;
     5)
       case "$text" in
-        *Excellent*|100%*) printf '\033[32m' ;;
+        100%*) printf '\033[32m' ;;
         *Failure*|*Bad*) printf '\033[31m' ;;
         *%*) printf '\033[33m' ;;
-        *) column_color "$col" ;;
+        *) printf '\033[37m' ;;
+      esac
+      ;;
+    8)
+      case "$text" in
+        0B|0|-) printf '\033[33m' ;;
+        *) printf '\033[37m' ;;
       esac
       ;;
     14)
@@ -963,7 +1074,7 @@ cell_color() {
       fi
       ;;
     *)
-      column_color "$col"
+      printf '\033[37m'
       ;;
   esac
 }
@@ -1035,7 +1146,7 @@ draw() {
   done
   rendered_rule=$(printf '%*s' "$plain_width" '' | tr ' ' '-')
   if [[ "$USE_COLOR" -eq 1 ]]; then
-    rendered_rule=$'\033[34m'"${rendered_rule}"$'\033[0m'
+    rendered_rule=$'\033[37m'"${rendered_rule}"$'\033[0m'
   fi
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
@@ -1455,7 +1566,8 @@ main() {
     printf '%s\n' "$name" > "${META}/dev-at-report-${serial}"
     save_drive_facts "$name" "$serial"
     SELECTED+=("$serial")
-    : > "${LOG_DIR}/${serial}.log"
+    # Keep earlier runs in this file. The report txt is replaced; the log is not.
+    touch "${LOG_DIR}/${serial}.log"
     publish "${LOG_DIR}/${serial}.log"
     note_status "$serial" "report:reading"
   done
@@ -1492,8 +1604,8 @@ main() {
       report_ok=0
       break
     fi
-    lbs=$(tr -d '[:space:]' < "/sys/block/${dev}/queue/logical_block_size")
-    write_report "$serial" "$dev" "$model" "$body" "$lbs" "$(format_size_for "$lbs")"
+    note_reported_capacity "$serial" "$dev" "$body"
+    write_report "$serial" "$dev" "$model" "$body"
     report="${REP_DIR}/${serial}.txt"
     if [[ ! -s "$report" ]]; then
       note_status "$serial" "report:failed"
@@ -1533,7 +1645,7 @@ main() {
 
   local -a format_devs=()
   local -a format_sizes=()
-  local resolved resolved_reason lbs target
+  local resolved resolved_reason lbs target kern_sectors
   for serial in "${SELECTED[@]}"; do
     if ! resolved=$(find_dev_by_serial "$serial"); then
       say "FAIL ${serial} disappeared before format. Formatting nothing."
@@ -1547,6 +1659,10 @@ main() {
       exit 1
     fi
     lbs=$(tr -d '[:space:]' < "/sys/block/${resolved}/queue/logical_block_size")
+    kern_sectors=$(tr -d '[:space:]' < "/sys/block/${resolved}/size" 2>/dev/null || true)
+    if [[ "${kern_sectors:-0}" == "0" && -f "${META}/report-lbs-${serial}" ]]; then
+      lbs=$(tr -d '[:space:]' < "${META}/report-lbs-${serial}")
+    fi
     if ! size_allowed "$lbs"; then
       say "FAIL ${serial} logical block size is ${lbs}. Formatting nothing."
       hold_window
@@ -1633,7 +1749,7 @@ emit_line() {
 }
 
 print_error_report() {
-  local serial bay ts code progress message note report log
+  local serial bay ts code progress message note report log color
   local -a bad=()
   while IFS=$'\t' read -r bay serial; do
     [[ -n "$serial" ]] && bad+=("$serial")
@@ -1655,9 +1771,9 @@ print_error_report() {
     log="${LOG_DIR}/${serial}.log"
     if [[ -t 1 ]]; then
       emit_line "$(printf 'Bay %s' "$(meta_value "$serial" bay)")" \
-        "$(printf '\033[34mBay %s\033[0m' "$(meta_value "$serial" bay)")"
+        "$(printf '\033[37mBay %s\033[0m' "$(meta_value "$serial" bay)")"
       emit_line "$(printf 'Serial: %s' "$serial")" \
-        "$(printf '\033[35mSerial: %s\033[0m' "$serial")"
+        "$(printf '\033[37mSerial: %s\033[0m' "$serial")"
     else
       emit_line "$(printf 'Bay %s' "$(meta_value "$serial" bay)")"
       emit_line "$(printf 'Serial: %s' "$serial")"
@@ -1679,14 +1795,17 @@ print_error_report() {
       [[ -n "$message" ]] || continue
       if error_stops_format "$code"; then
         note="This stopped the format."
+        color=$'\033[31m'
       else
         note="The format was allowed to continue."
+        color=$'\033[33m'
       fi
       emit_line "  ${ts}  ${code}  progress ${progress}" \
-        "$(printf '\033[31m  %s  %s  progress %s\033[0m' "$ts" "$code" "$progress")"
+        "$(printf '%s  %s  %s  progress %s\033[0m' "$color" "$ts" "$code" "$progress")"
       emit_line "    ${message}" \
-        "$(printf '\033[31m    %s\033[0m' "$message")"
-      emit_line "    ${note}"
+        "$(printf '%s    %s\033[0m' "$color" "$message")"
+      emit_line "    ${note}" \
+        "$(printf '%s    %s\033[0m' "$color" "$note")"
     done < "${META}/err-${serial}"
     emit_line "Read the report and the log for the full detail."
     emit_line "Report: ${report}"
