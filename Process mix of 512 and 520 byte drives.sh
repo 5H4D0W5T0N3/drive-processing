@@ -6,11 +6,59 @@
 #   --to-512: every data drive is formatted to 512. A 520 becomes 512. A 512 is formatted again at 512.
 # The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
 # A double-click from the file manager is not root and may have no terminal.
+# The status table is about 200 columns and, with a line between drives, about
+# 58 rows for 26 drives. Pick the largest DejaVu Sans Mono size that fits both
+# on this screen, then open the window maximized.
+terminal_font() {
+  python3 - <<'PY'
+import re, subprocess
+text = subprocess.check_output(["xrandr"], text=True, errors="replace")
+match = re.search(r"current\s+(\d+)\s+x\s+(\d+)", text)
+width, height = (int(match.group(1)), int(match.group(2))) if match else (1280, 1024)
+# Measured xfce4-terminal cells for DejaVu Sans Mono, including its padding.
+cells = {
+    6: (5.18, 13.38),
+    7: (6.18, 15.38),
+    8: (6.18, 16.38),
+    9: (7.18, 17.70),
+    10: (8.18, 19.70),
+    11: (9.18, 21.70),
+    12: (10.18, 23.70),
+    14: (12.18, 27.70),
+    16: (14.18, 31.70),
+}
+usable_w = width - 16
+usable_h = height - 40
+need_cols = 200
+need_rows = 58
+chosen = 6
+for pt in sorted(cells):
+    cell_w, cell_h = cells[pt]
+    if cell_w * need_cols <= usable_w and cell_h * need_rows <= usable_h:
+        chosen = pt
+print(f"DejaVu Sans Mono {chosen}")
+PY
+}
+
+launch_terminal() {
+  local font cmd arg
+  font=$(terminal_font)
+  cmd=$(printf 'sudo -- %q' "$0")
+  for arg in "$@"; do
+    cmd+=$(printf ' %q' "$arg")
+  done
+  if command -v xfce4-terminal >/dev/null 2>&1; then
+    exec xfce4-terminal --maximize --hide-menubar --hide-scrollbar \
+      --font="$font" --title="Drive processing" -e "$cmd"
+  fi
+  exec x-terminal-emulator -e "$cmd"
+}
+
 if [[ "${EUID}" -ne 0 ]]; then
   if [[ -t 1 ]]; then
     exec sudo -- "$0" "$@"
-  elif command -v x-terminal-emulator >/dev/null 2>&1; then
-    exec x-terminal-emulator -e sudo -- "$0" "$@"
+  else
+    launch_terminal "$@"
   fi
 fi
 set -euo pipefail
@@ -468,7 +516,7 @@ capacity_from_model() {
 # That is how a 520-byte drive looks. The report has the real size.
 note_reported_capacity() {
   local serial=$1 name=$2 body=$3
-  local current bytes labeled="" sector kern_sectors
+  local current bytes labeled="" sector
   current=$(meta_value "$serial" capacity)
   if capacity_is_blank "$current"; then
     bytes=$(capacity_from_report "$body" || true)
@@ -483,8 +531,9 @@ note_reported_capacity() {
     fi
   fi
   sector=$(report_sector_size "$body" || true)
-  kern_sectors=$(tr -d '[:space:]' < "/sys/block/${name}/size" 2>/dev/null || true)
-  if [[ "$sector" == "512" || "$sector" == "520" ]] && [[ "${kern_sectors:-0}" == "0" ]]; then
+  # Linux reports 512 for a 520-byte drive when it never read the capacity.
+  # The report's Bytes Per Sector is the size the column must show.
+  if [[ "$sector" == "512" || "$sector" == "520" ]]; then
     printf '%s\n' "$sector" > "${META}/disk-lbs-${name}"
     printf '%s\n' "$sector" > "${META}/report-lbs-${serial}"
     printf '%s\n' "$sector" > "${META}/now-${serial}"
@@ -1623,7 +1672,7 @@ main() {
 
   local -a format_devs=()
   local -a format_sizes=()
-  local resolved resolved_reason lbs target kern_sectors
+  local resolved resolved_reason lbs target
   for serial in "${SELECTED[@]}"; do
     if ! resolved=$(find_dev_by_serial "$serial"); then
       say "FAIL ${serial} disappeared before format. Formatting nothing."
@@ -1637,8 +1686,7 @@ main() {
       exit 1
     fi
     lbs=$(tr -d '[:space:]' < "/sys/block/${resolved}/queue/logical_block_size")
-    kern_sectors=$(tr -d '[:space:]' < "/sys/block/${resolved}/size" 2>/dev/null || true)
-    if [[ "${kern_sectors:-0}" == "0" && -f "${META}/report-lbs-${serial}" ]]; then
+    if [[ -f "${META}/report-lbs-${serial}" ]]; then
       lbs=$(tr -d '[:space:]' < "${META}/report-lbs-${serial}")
     fi
     if ! size_allowed "$lbs"; then

@@ -4,7 +4,7 @@ This erases the drive. Everything on it will be gone.
 
 Open the `drive-processing` folder on the Desktop. Before you click a script, wait until every drive you want processed has a solid green light. Then wait 2 more minutes. On this server, a drive can take about a minute after the light turns on before Linux can see it. The script also waits until no new drive appears for 30 seconds.
 
-Click one of the script files. A terminal window opens and asks for the password. Blank lines separate each step.
+Click one of the script files. A terminal window opens across the screen and asks for the password. The text is sized so every column fits and the drive rows stay on screen. Blank lines separate each step.
 
 ## Process mix of 512 and 520 byte drives.sh
 
@@ -32,7 +32,7 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | --- | --- |
 | Bay | The slot on the backplane. The first slot is 0. An empty slot is skipped, so the numbers can have a gap |
 | Serial | Drive serial number. This is also the report file name |
-| Sector | Size now, then the size it will be formatted to, such as 512 --> 512 |
+| Sector | Size now, then the size it will be formatted to. A 520-byte drive formatted to 512 shows 520 --> 512. A drive that stays 512 shows 512 --> 512 |
 | Report | yes after that drive's report file is written |
 | Progress | Percent done, then complete. Yellow while it is running. Green when the format finishes clean. Red when the drive could not format |
 | Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow |
