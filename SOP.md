@@ -64,4 +64,6 @@ The report is on the Desktop in the `drive-reports` folder. The file name is the
 
 `My files/2nd Cell/Inventory Processing/HD's & SSD/Google Server Syncing`
 
+The upload is one way. Each machine sends the reports it just wrote. It does not download reports that another machine uploaded, so one machine's batch does not appear on the others. The OneDrive client must stay upload-only, and that folder must stay the only synced folder. Do not turn on a two-way sync.
+
 Logs stay on this computer in `drive-processing/logs`. They are not uploaded.

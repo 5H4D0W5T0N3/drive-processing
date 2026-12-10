@@ -1,5 +1,8 @@
 HDSentinel
-.cursor/
+.cursor/*
+!.cursor/rules/
+!.cursor/rules/**
 .claude/
 *.swp
 *.log
+logs/
