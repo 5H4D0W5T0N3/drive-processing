@@ -279,11 +279,32 @@ format_size_for() {
   esac
 }
 
+# Backplane slot, starting at 0. The third field of HCTL is the SCSI target
+# id from the SAS driver, not the slot. That id keeps climbing across hot-swap
+# cycles until the machine reboots, and the host number moves too.
 drive_bay() {
-  local name=$1 hctl
+  local name=$1 hctl bay_path bay="" devpath
   hctl=$(lsblk -dn -o HCTL "/dev/${name}" 2>/dev/null | awk 'NF {print; exit}')
-  if [[ "$hctl" =~ ^1:0:([0-9]+):[0-9]+$ ]]; then
-    printf '%s' "${BASH_REMATCH[1]}"
+  if [[ "$hctl" =~ ^([0-9]+):([0-9]+):([0-9]+):[0-9]+$ ]]; then
+    local host=${BASH_REMATCH[1]} channel=${BASH_REMATCH[2]} target=${BASH_REMATCH[3]}
+    bay_path="/sys/class/sas_device/end_device-${host}:${channel}:${target}/bay_identifier"
+    if [[ -r "$bay_path" ]]; then
+      bay=$(tr -d '[:space:]' < "$bay_path")
+    fi
+    if [[ ! "$bay" =~ ^[0-9]+$ ]]; then
+      devpath=$(readlink -f "/sys/block/${name}/device" 2>/dev/null || true)
+      if [[ -n "$devpath" ]]; then
+        bay_path="$(dirname "$(dirname "$devpath")")/bay_identifier"
+        if [[ -r "$bay_path" ]]; then
+          bay=$(tr -d '[:space:]' < "$bay_path")
+        fi
+      fi
+    fi
+    if [[ "$bay" =~ ^[0-9]+$ ]]; then
+      printf '%s' "$bay"
+      return 0
+    fi
+    printf '%s' "$target"
     return 0
   fi
   printf '%s' "${hctl:--}"
@@ -603,17 +624,265 @@ meta_value() {
   printf '%s' "${value:--}"
 }
 
+# One line per error: timestamp, code, format progress at that error, message.
+# Uncorrected and unknown errors do not stop a format. A fatal sense does,
+# because the drive has already aborted FORMAT UNIT.
+record_error() {
+  local serial=$1 ts=$2 code=$3 progress=$4 message=$5
+  local file="${META}/err-${serial}"
+  message=${message//$'\t'/ }
+  message=${message//$'\n'/ }
+  message=${message%% }
+  message=${message## }
+  progress=${progress:-"-"}
+  [[ -n "$META" && -n "$code" && -n "$message" ]] || return 0
+  if [[ -f "$file" ]] && awk -F '\t' -v c="$code" -v m="$message" '
+    $2 == c && $4 == m { found = 1 }
+    END { exit(found ? 0 : 1) }
+  ' "$file"; then
+    return 0
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$ts" "$code" "$progress" "$message" >> "$file"
+  if [[ -n "${RUN_LOG:-}" ]]; then
+    printf '%s  %s  error %s  %s\n' "$ts" "$serial" "$code" "$message" >> "$RUN_LOG"
+  fi
+}
+
+drive_has_errors() {
+  local file="${META}/err-$1"
+  [[ -s "$file" ]] || return 1
+  awk -F '\t' 'NF >= 4 && $4 != "" { found = 1 } END { exit(found ? 0 : 1) }' "$file"
+}
+
+error_stops_format() {
+  case "$1" in
+    HARDWARE-ERROR|MEDIUM-ERROR|ABORTED-COMMAND|ILLEGAL-REQUEST|DATA-PROTECT|MISCOMPARE|FORMAT-FAILED)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+harvest_file() {
+  local serial=$1 file=$2 now=$3
+  [[ -f "$file" ]] || return 0
+  local ts code progress message
+  while IFS=$'\t' read -r ts code progress message; do
+    [[ -n "$code" && -n "$message" ]] || continue
+    [[ -n "$ts" ]] || ts=$now
+    record_error "$serial" "$ts" "$code" "${progress:-"-"}" "$message"
+  done < <(awk -v now="$now" '
+    function last_number(s,    t, i, n, parts, val) {
+      t = s
+      gsub(/,/, "", t)
+      n = split(t, parts, /[^0-9]+/)
+      val = ""
+      for (i = 1; i <= n; i++) if (parts[i] ~ /^[0-9]+$/) val = parts[i]
+      return val
+    }
+    function clean(s) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      gsub(/[[:space:]]+/, " ", s)
+      return s
+    }
+    function stamp() {
+      if (report_ts != "") return report_ts
+      return now
+    }
+    function emit(ts, code, progress, message) {
+      if (code == "" || message == "") return
+      gsub(/\t/, " ", message)
+      printf "%s\t%s\t%s\t%s\n", ts, code, progress, message
+    }
+    function classify_problem(line,    n, asc, ascq, code, msg) {
+      line = clean(line)
+      if (line == "" || line ~ /following problems:/) return
+      if (line ~ /[Ii]t is recommended/ || line ~ /No actions needed/) return
+      if (line ~ /[Uu]ncorrected read errors/) {
+        n = last_number(line)
+        if (n+0 > 0) emit(stamp(), "UNCORRECTED-READ", "before format", "Total uncorrected read errors = " n)
+        return
+      }
+      if (line ~ /[Uu]ncorrected write errors/) {
+        n = last_number(line)
+        if (n+0 > 0) emit(stamp(), "UNCORRECTED-WRITE", "before format", "Total uncorrected write errors = " n)
+        return
+      }
+      if (line ~ /[Uu]ncorrected verify errors/) {
+        n = last_number(line)
+        if (n+0 > 0) emit(stamp(), "UNCORRECTED-VERIFY", "before format", "Total uncorrected verify errors = " n)
+        return
+      }
+      if (match(line, /ASC:[[:space:]]*[0-9]+/)) {
+        asc = substr(line, RSTART, RLENGTH)
+        gsub(/[^0-9]/, "", asc)
+        ascq = ""
+        if (match(line, /ASCQ:[[:space:]]*[0-9]+/)) {
+          ascq = substr(line, RSTART, RLENGTH)
+          gsub(/[^0-9]/, "", ascq)
+        }
+        code = "ASC " asc
+        if (ascq != "") code = code "/ASCQ " ascq
+        emit(stamp(), code, "before format", line)
+        return
+      }
+      if (line ~ /Failure expected/) {
+        emit(stamp(), "FAILURE-EXPECTED", "before format", "Failure expected on this hard disk.")
+        return
+      }
+      emit(stamp(), "UNKNOWN", "before format", line)
+    }
+    function flush_sense(    ts, code, msg) {
+      if (!pending) return
+      ts = (end_ts != "" ? end_ts : now)
+      code = "UNKNOWN"
+      if (sense ~ /Hardware Error/) code = "HARDWARE-ERROR"
+      else if (sense ~ /Medium Error/) code = "MEDIUM-ERROR"
+      else if (sense ~ /Aborted Command/) code = "ABORTED-COMMAND"
+      else if (sense ~ /Illegal Request/) code = "ILLEGAL-REQUEST"
+      else if (sense ~ /Data Protect/) code = "DATA-PROTECT"
+      else if (sense ~ /Miscompare/) code = "MISCOMPARE"
+      msg = addl
+      if (msg == "") msg = sense
+      if (lba != "") msg = msg "; LBA " lba
+      if (fru != "") msg = msg "; FRU " fru
+      emit(ts, code, (prog != "" ? prog : "starting"), msg)
+      pending = 0
+      sense = ""
+      addl = ""
+      lba = ""
+      fru = ""
+    }
+    /REPORT START UTC:/ {
+      if (match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/))
+        report_ts = substr($0, RSTART, RLENGTH)
+    }
+    /SG_FORMAT START/ { in_fmt = 1 }
+    in_fmt && /in progress,/ {
+      if (match($0, /[0-9][0-9.]*%/)) prog = substr($0, RSTART, RLENGTH)
+    }
+    in_fmt && /Sense key:/ {
+      flush_sense()
+      sense = clean($0)
+      sub(/^.*Sense key:[[:space:]]*/, "", sense)
+      pending = 1
+    }
+    in_fmt && /Additional sense:/ {
+      addl = clean($0)
+      sub(/^.*Additional sense:[[:space:]]*/, "", addl)
+    }
+    in_fmt && /Info fld=/ {
+      if (match($0, /\[[0-9]+\]/)) {
+        lba = substr($0, RSTART + 1, RLENGTH - 2)
+      }
+    }
+    in_fmt && /Field replaceable unit code:/ {
+      fru = last_number($0)
+    }
+    in_fmt && /FORMAT UNIT failed/ {
+      emit((end_ts != "" ? end_ts : now), "FORMAT-FAILED", (prog != "" ? prog : "starting"), "FORMAT UNIT failed")
+    }
+    /SG_FORMAT END/ {
+      if (match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/))
+        end_ts = substr($0, RSTART, RLENGTH)
+      flush_sense()
+      in_fmt = 0
+    }
+    /following problems:/ { in_problems = 1; next }
+    in_problems && /^[[:space:]]*$/ { in_problems = 0; next }
+    in_problems && /^===/ { in_problems = 0 }
+    in_problems && /^   [A-Z]/ { in_problems = 0 }
+    in_problems { classify_problem($0); next }
+    /^[[:space:]]*Total uncorrected read errors([[:space:]]|$)/ {
+      n = last_number($0)
+      if (n+0 > 0) emit(stamp(), "UNCORRECTED-READ", "before format", "Total uncorrected read errors = " n)
+      next
+    }
+    /^[[:space:]]*Total uncorrected write errors([[:space:]]|$)/ {
+      n = last_number($0)
+      if (n+0 > 0) emit(stamp(), "UNCORRECTED-WRITE", "before format", "Total uncorrected write errors = " n)
+      next
+    }
+    /^[[:space:]]*Total uncorrected verify errors([[:space:]]|$)/ {
+      n = last_number($0)
+      if (n+0 > 0) emit(stamp(), "UNCORRECTED-VERIFY", "before format", "Total uncorrected verify errors = " n)
+      next
+    }
+    /^[[:space:]]*Non medium errors([[:space:]]|$)/ {
+      n = last_number($0)
+      if (n+0 > 0) emit(stamp(), "NON-MEDIUM", "before format", "Non medium errors = " n)
+    }
+    END { flush_sense() }
+  ' "$file")
+}
+
+note_unknown_health() {
+  local serial=$1 now=$2 health
+  drive_has_errors "$serial" && return 0
+  health=$(meta_value "$serial" health)
+  [[ -n "$health" && "$health" != "-" ]] || return 0
+  [[ "$health" == *Excellent* || "$health" == 100%* ]] && return 0
+  record_error "$serial" "$now" "UNKNOWN" "before format" "Health ${health}"
+}
+
+harvest_errors() {
+  local serial=$1 extra=${2:-} now
+  [[ -n "$META" ]] || return 0
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if [[ -n "$extra" ]]; then
+    harvest_file "$serial" "$extra" "$now"
+  fi
+  harvest_file "$serial" "${LOG_DIR}/${serial}.log" "$now"
+  note_unknown_health "$serial" "$now"
+}
+
+error_brief() {
+  local serial=$1
+  local file="${META}/err-${serial}" message joined=""
+  [[ -f "$file" ]] || { printf '%s' '-'; return 0; }
+  while IFS=$'\t' read -r _ _ _ message; do
+    [[ -n "$message" ]] || continue
+    if [[ -n "$joined" ]]; then
+      joined+="; "
+    fi
+    joined+="$message"
+  done < "$file"
+  if [[ -z "$joined" ]]; then
+    printf '%s' '-'
+    return 0
+  fi
+  if ((${#joined} > 64)); then
+    printf '%s' "${joined:0:61}..."
+  else
+    printf '%s' "$joined"
+  fi
+}
+
+first_error_progress() {
+  local serial=$1
+  local file="${META}/err-${serial}" progress=""
+  [[ -f "$file" ]] || { printf '%s' '-'; return 0; }
+  progress=$(awk -F '\t' 'NF >= 4 && $4 != "" { print $3; exit }' "$file")
+  printf '%s' "${progress:--}"
+}
+
 status_row() {
-  local serial=$1 st now to
+  local serial=$1 st now to prog
   st=$(<"${META}/status-${serial}")
   now=$(meta_value "$serial" now)
   to=$(meta_value "$serial" to)
+  prog=$(format_status "$st")
+  if [[ "$prog" == "complete" || "$prog" == "dry-run done" ]] && drive_has_errors "$serial"; then
+    prog="${prog}, has errors"
+  fi
   printf '%s\x1f' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
     "${now} --> ${to}" \
     "$(report_written "$st")" \
-    "$(format_status "$st")" \
+    "$prog" \
     "$(meta_value "$serial" health)" \
     "$(meta_value "$serial" pn)" \
     "$(meta_value "$serial" model)" \
@@ -622,7 +891,8 @@ status_row() {
     "$(meta_value "$serial" speed)" \
     "$(meta_value "$serial" rpm)" \
     "$(meta_value "$serial" tbw)" \
-    "$(meta_value "$serial" pwrdays)"
+    "$(meta_value "$serial" pwrdays)" \
+    "$(error_brief "$serial")"
 }
 
 note_status() {
@@ -638,20 +908,88 @@ note_status() {
   fi
 }
 
+column_color() {
+  case "$1" in
+    0) printf '\033[34m' ;;
+    1) printf '\033[35m' ;;
+    2) printf '\033[36m' ;;
+    3) printf '\033[94m' ;;
+    4) printf '\033[33m' ;;
+    5) printf '\033[32m' ;;
+    6) printf '\033[95m' ;;
+    7) printf '\033[96m' ;;
+    8) printf '\033[37m' ;;
+    9) printf '\033[97m' ;;
+    10) printf '\033[1;34m' ;;
+    11) printf '\033[1;35m' ;;
+    12) printf '\033[1;36m' ;;
+    13) printf '\033[93m' ;;
+    14) printf '\033[31m' ;;
+    *) printf '\033[37m' ;;
+  esac
+}
+
+cell_color() {
+  local col=$1 text=$2
+  case "$col" in
+    3)
+      case "$text" in
+        yes) printf '\033[32m' ;;
+        no) printf '\033[33m' ;;
+        *) printf '\033[31m' ;;
+      esac
+      ;;
+    4)
+      case "$text" in
+        *failed*|*aborted*|*error*) printf '\033[31m' ;;
+        *%*) printf '\033[33m' ;;
+        complete|dry-run\ done) printf '\033[32m' ;;
+        *) column_color "$col" ;;
+      esac
+      ;;
+    5)
+      case "$text" in
+        *Excellent*|100%*) printf '\033[32m' ;;
+        *Failure*|*Bad*) printf '\033[31m' ;;
+        *%*) printf '\033[33m' ;;
+        *) column_color "$col" ;;
+      esac
+      ;;
+    14)
+      if [[ "$text" == "-" ]]; then
+        printf '\033[32m'
+      else
+        printf '\033[31m'
+      fi
+      ;;
+    *)
+      column_color "$col"
+      ;;
+  esac
+}
+
 draw() {
   local -a headers=(
     Bay Serial Sector Report Progress Health PN Model Capacity
-    Interface Speed RPM TBW "PWR Days"
+    Interface Speed RPM TBW "PWR Days" Error
   )
   local serial line prev new_lines=0 i width rule cells_line
   local -a widths=()
   local -a lines=()
+  local -a ordered=()
   for i in "${!headers[@]}"; do
     widths[$i]=${#headers[$i]}
   done
   local -a cells=()
-  local IFS
-  for serial in "${SELECTED[@]}"; do
+  local IFS bay_key
+  while IFS=$'\t' read -r bay_key serial; do
+    [[ -n "$serial" ]] && ordered+=("$serial")
+  done < <(
+    for serial in "${SELECTED[@]}"; do
+      printf '%s\t%s\n' "$(meta_value "$serial" bay)" "$serial"
+    done | sort -t $'\t' -k1,1n -k2,2
+  )
+  for serial in "${ordered[@]}"; do
     IFS=$'\x1f'
     read -r -a cells <<< "$(status_row "$serial")"
     IFS=$' \t\n'
@@ -665,18 +1003,40 @@ draw() {
       fi
     done
   done
-  render_row() {
+  render_fields() {
+    local mode=$1
+    shift
     local -a cells=("$@")
-    local i out=""
+    local i out="" padded color piece
     for i in "${!cells[@]}"; do
       [[ "$i" -gt 0 ]] && out+="  "
-      out+=$(printf '%-*s' "${widths[$i]}" "${cells[$i]}")
+      padded=$(printf '%-*s' "${widths[$i]}" "${cells[$i]}")
+      if [[ "${USE_COLOR:-0}" -eq 1 ]]; then
+        if [[ "$mode" == "header" ]]; then
+          color=$(column_color "$i")
+        else
+          color=$(cell_color "$i" "${cells[$i]}")
+        fi
+        piece="${color}${padded}"$'\033[0m'
+      else
+        piece=$padded
+      fi
+      out+=$piece
     done
     printf '%s' "$out"
   }
-  local rendered_header rendered_rule
-  rendered_header=$(render_row "${headers[@]}")
-  rendered_rule=$(printf '%*s' "${#rendered_header}" '' | tr ' ' '-')
+  local rendered_header rendered_rule plain_width=0
+  local USE_COLOR=0
+  [[ -t 1 ]] && USE_COLOR=1
+  rendered_header=$(render_fields header "${headers[@]}")
+  for i in "${!headers[@]}"; do
+    plain_width=$((plain_width + ${widths[$i]:-0}))
+    [[ "$i" -gt 0 ]] && plain_width=$((plain_width + 2))
+  done
+  rendered_rule=$(printf '%*s' "$plain_width" '' | tr ' ' '-')
+  if [[ "$USE_COLOR" -eq 1 ]]; then
+    rendered_rule=$'\033[34m'"${rendered_rule}"$'\033[0m'
+  fi
   if [[ -t 1 && "$STATUS_LINES" -gt 0 ]]; then
     printf '\033[%dA' "$STATUS_LINES"
   fi
@@ -685,15 +1045,15 @@ draw() {
     printf '\033[2K%s\n' "$rendered_rule"
     new_lines=2
   fi
-  local row_index=0 row_count=${#SELECTED[@]}
-  for serial in "${SELECTED[@]}"; do
+  local row_index=0 row_count=${#ordered[@]}
+  for serial in "${ordered[@]}"; do
     IFS=$'\x1f'
     read -r -a cells <<< "$(status_row "$serial")"
     IFS=$' \t\n'
     if [[ ${#cells[@]} -gt 0 && -z "${cells[-1]}" ]]; then
       unset 'cells[-1]'
     fi
-    cells_line=$(render_row "${cells[@]}")
+    cells_line=$(render_fields data "${cells[@]}")
     row_index=$((row_index + 1))
     if [[ -t 1 ]]; then
       printf '\033[2K%s\n' "$cells_line"
@@ -825,17 +1185,35 @@ write_report() {
   publish "$report"
 }
 
+# sg_format exits 0 and prints "FORMAT UNIT Complete" when the drive stops
+# reporting progress, including after a deferred hardware error. That is not
+# a finished format.
+format_sense_failed() {
+  local log=$1
+  awk '
+    /SG_FORMAT START/ { in_fmt = 1 }
+    in_fmt && /Sense key:/ {
+      if ($0 ~ /Hardware Error|Medium Error|Aborted Command|Illegal Request|Data Protect|Miscompare/)
+        bad = 1
+    }
+    END { exit(bad ? 0 : 1) }
+  ' "$log"
+}
+
 update_format_status() {
   local serial=$1
   local log="${LOG_DIR}/${serial}.log"
   local line="" pct="" rc=""
   [[ -f "$log" ]] || return 0
+  harvest_errors "$serial"
   line=$(grep -E 'SG_FORMAT START|commence in|in progress,|FORMAT UNIT Complete|FORMAT UNIT failed|SG_FORMAT END' "$log" 2>/dev/null | tail -n 1 || true)
   case "$line" in
     *"SG_FORMAT END"*)
       rc=$(sed -n 's/.*exit=\([0-9][0-9]*\).*/\1/p' <<<"$line")
       if [[ "$rc" == "0" ]]; then
-        if [[ "$DRY_RUN" -eq 1 ]]; then
+        if format_sense_failed "$log"; then
+          note_status "$serial" "format:failed"
+        elif [[ "$DRY_RUN" -eq 1 ]]; then
           note_status "$serial" "format:dry-run"
         else
           note_status "$serial" "format:complete"
@@ -845,7 +1223,11 @@ update_format_status() {
       fi
       ;;
     *"FORMAT UNIT Complete"*)
-      note_status "$serial" "format:complete"
+      if format_sense_failed "$log"; then
+        note_status "$serial" "format:failed"
+      else
+        note_status "$serial" "format:complete"
+      fi
       ;;
     *"FORMAT UNIT failed"*)
       note_status "$serial" "format:failed"
@@ -1085,7 +1467,7 @@ main() {
   fi
 
   {
-    printf 'Disks from lsblk. HCTL is host:channel:bay:lun. Bay is the slot on the backplane.\n'
+    printf 'Disks from lsblk. HCTL is host:channel:target:lun. The Bay column below is the backplane slot, starting at 0.\n'
     lsblk -d -o NAME,HCTL,SIZE,MODEL,LOG-SEC,TRAN | awk 'NR==1 || $1 ~ /^sd/'
     printf '\n'
   } | tee -a "$RUN_LOG"
@@ -1102,6 +1484,7 @@ main() {
       run_hdsentinel "$dev" "$body" "$serial"
     fi
     enrich_dell_pn "$serial" "$body"
+    harvest_errors "$serial" "$body"
     if [[ ! -s "$body" ]]; then
       note_status "$serial" "report:failed"
       draw
@@ -1196,7 +1579,7 @@ main() {
     sleep 1
   done
 
-  local final=0 waited
+  local final=0 waited format_failed=0 err_n=0
   for pid in "${WORKER_PIDS[@]}"; do
     if ! wait "$pid"; then
       final=1
@@ -1205,20 +1588,111 @@ main() {
   WORKER_PIDS=()
   for serial in "${SELECTED[@]}"; do
     update_format_status "$serial"
+    if [[ -f "${META}/status-${serial}" && "$(<"${META}/status-${serial}")" == "format:failed" ]]; then
+      format_failed=1
+      final=1
+    fi
+    if drive_has_errors "$serial"; then
+      err_n=$((err_n + 1))
+      final=1
+    fi
   done
   draw
   gap
-  if [[ "$final" -eq 0 ]]; then
+  if [[ "$format_failed" -eq 0 && "$err_n" -eq 0 ]]; then
     announce "All drives are formatted and ready to pull out."
-    announce "Reports: ${REP_DIR}"
-    announce "Logs: ${LOG_DIR}"
   else
-    announce "Some drives failed. Do not pull a drive whose progress says failed."
-    announce "Logs: ${LOG_DIR}"
+    if [[ "$format_failed" -ne 0 ]]; then
+      announce "Some drives failed. Do not pull a drive whose progress says failed."
+    fi
+    if [[ "$err_n" -gt 0 ]]; then
+      if [[ "$format_failed" -eq 0 ]]; then
+        announce "Formats finished. Drives with no errors are ready to pull out."
+      fi
+      announce "Drives that reported errors are not good."
+      print_error_report
+    fi
   fi
+  announce "Reports: ${REP_DIR}"
+  announce "Logs: ${LOG_DIR}"
   hold_window
   waited=$final
   return "$waited"
+}
+
+emit_line() {
+  local plain=$1 colored=${2:-$1}
+  if [[ -t 1 ]]; then
+    printf '%s\n' "$colored"
+  else
+    printf '%s\n' "$plain"
+  fi
+  if [[ -n "${RUN_LOG:-}" ]]; then
+    printf '%s\n' "$plain" >> "$RUN_LOG"
+  fi
+}
+
+print_error_report() {
+  local serial bay ts code progress message note report log
+  local -a bad=()
+  while IFS=$'\t' read -r bay serial; do
+    [[ -n "$serial" ]] && bad+=("$serial")
+  done < <(
+    for serial in "${SELECTED[@]}"; do
+      drive_has_errors "$serial" || continue
+      printf '%s\t%s\n' "$(meta_value "$serial" bay)" "$serial"
+    done | sort -t $'\t' -k1,1n -k2,2
+  )
+  [[ ${#bad[@]} -gt 0 ]] || return 0
+  emit_line ""
+  emit_line "Drives that reported errors" $'\033[31mDrives that reported errors\033[0m'
+  emit_line "These drives are not good. Read each report and each log for the full detail."
+  emit_line "Uncorrectable errors and unknown errors do not stop a format. The format keeps going."
+  emit_line "A hardware error, medium error, or other fatal sense stops that drive. The format cannot continue after the drive reports one."
+  emit_line ""
+  for serial in "${bad[@]}"; do
+    report="${REP_DIR}/${serial}.txt"
+    log="${LOG_DIR}/${serial}.log"
+    if [[ -t 1 ]]; then
+      emit_line "$(printf 'Bay %s' "$(meta_value "$serial" bay)")" \
+        "$(printf '\033[34mBay %s\033[0m' "$(meta_value "$serial" bay)")"
+      emit_line "$(printf 'Serial: %s' "$serial")" \
+        "$(printf '\033[35mSerial: %s\033[0m' "$serial")"
+    else
+      emit_line "$(printf 'Bay %s' "$(meta_value "$serial" bay)")"
+      emit_line "$(printf 'Serial: %s' "$serial")"
+    fi
+    emit_line "Health: $(meta_value "$serial" health)"
+    emit_line "Model: $(meta_value "$serial" model)"
+    emit_line "Capacity: $(meta_value "$serial" capacity)"
+    emit_line "Interface: $(meta_value "$serial" bus)"
+    emit_line "Format progress at first error: $(first_error_progress "$serial")"
+    local format_progress
+    format_progress=$(awk -F '\t' '$3 != "before format" && $3 != "" && $3 != "-" { print $3; exit }' "${META}/err-${serial}")
+    if [[ -n "$format_progress" && "$format_progress" != "$(first_error_progress "$serial")" ]]; then
+      emit_line "Format progress at first format error: ${format_progress}"
+    fi
+    emit_line "PWR Days: $(meta_value "$serial" pwrdays)"
+    emit_line "TBW: $(meta_value "$serial" tbw)"
+    emit_line "Errors:"
+    while IFS=$'\t' read -r ts code progress message; do
+      [[ -n "$message" ]] || continue
+      if error_stops_format "$code"; then
+        note="This stopped the format."
+      else
+        note="The format was allowed to continue."
+      fi
+      emit_line "  ${ts}  ${code}  progress ${progress}" \
+        "$(printf '\033[31m  %s  %s  progress %s\033[0m' "$ts" "$code" "$progress")"
+      emit_line "    ${message}" \
+        "$(printf '\033[31m    %s\033[0m' "$message")"
+      emit_line "    ${note}"
+    done < "${META}/err-${serial}"
+    emit_line "Read the report and the log for the full detail."
+    emit_line "Report: ${report}"
+    emit_line "Log: ${log}"
+    emit_line ""
+  done
 }
 
 main "$@"

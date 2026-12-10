@@ -30,12 +30,12 @@ The window first shows the disk list. Then it shows one updating line per drive:
 
 | Column | Meaning |
 | --- | --- |
-| Bay | The SCSI number Linux gave that drive. On this server the front drives start at 28, not at slot 0 |
+| Bay | The slot on the backplane. The first slot is 0. An empty slot is skipped, so the numbers can have a gap |
 | Serial | Drive serial number. This is also the report file name |
 | Sector | Size now, then the size it will be formatted to, such as 512 --> 512 |
 | Report | yes after that drive's report file is written |
-| Progress | Percent done, then complete |
-| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read |
+| Progress | Percent done, then complete. A percent is yellow. A clean complete is green. Failed, or complete with errors, is red |
+| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% Excellent is green. Any other percent is yellow |
 | PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
 | Capacity | Drive capacity, such as 279.4G |
@@ -44,10 +44,17 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | RPM | Spin speed. Solid state drives leave this blank |
 | TBW | Terabytes written over the life of the drive |
 | PWR Days | Power-on days |
+| Error | The error the drive reported, or a dash when it reported none. Red means an error. A green dash means none |
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 
-Do not unplug a drive until the window says all drives are formatted and ready to pull out. The window stays open until you press Enter. A line of plain dashes separates each drive.
+Each column has its own color so the row is easy to scan. Bay is blue. Serial is magenta. The other columns use cyan, white, and brighter shades of those colors.
+
+Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format.
+
+When the batch finishes, drives with errors are listed again: bay, serial, health, model, capacity, interface, how far the format got, power-on days, terabytes written, and the time and code of each error. Read that drive's report and log for the full detail.
+
+Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. The window stays open until you press Enter. A line of plain dashes separates each drive.
 
 The two small boot SSDs are skipped. The script does not open them. Extra SAS drives in the rear flex bay are included with the front drives.
 
