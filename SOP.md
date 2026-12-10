@@ -14,13 +14,13 @@ A 512-byte drive stays 512. A 520-byte drive stays 520.
 
 ## Block 512 byte drives to 520.sh
 
-Use this when every 512-byte data drive must become a 520-byte drive. A drive that is already 520 is skipped. The boot drives are skipped.
+Use this when every data drive must be 520 bytes per sector. A 512-byte drive becomes 520. A drive that is already 520 is formatted again at 520. The boot drives are skipped.
 
 Changing the sector size is the format. You do not format the drive first. This one step erases the drive and sets the new sector size.
 
 ## Block 520 byte drives to 512.sh
 
-Use this when every 520-byte data drive must become a 512-byte drive. A drive that is already 512 is skipped. The boot drives are skipped.
+Use this when every data drive must be 512 bytes per sector. A 520-byte drive becomes 512. A drive that is already 512 is formatted again at 512. The boot drives are skipped.
 
 Same rule: this one step erases the drive and sets it to 512. No separate format first.
 
@@ -44,11 +44,11 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | RPM | Spin speed. Solid state drives leave this blank |
 | TBW | Terabytes written over the life of the drive |
 | PWR Days | Power-on days |
-| Error | A dash unless the drive could not format. Red means it could not format. A green dash means the format was not stopped |
+| Error | Error - check report when the drive reported any error. A green dash when it reported none |
 
 The same facts are written at the top of that drive's text file. The text file also has the world wide number. The terminal leaves that out so the line fits on one row. A dash means the drive did not provide that fact.
 
-The row uses four colors. White is the drive facts. Yellow is work still running, health that is not 100%, or a size Linux could not read. Green is a clean finish, 100% health, and a format that was not stopped. Red means the drive could not format.
+The row uses four colors. White is the drive facts. Yellow is work still running, health that is not 100%, or a size Linux could not read. Green is a clean finish, 100% health, and a dash when the drive reported no error. Red is Error - check report, or a drive that could not format.
 
 Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format.
 

@@ -2,8 +2,8 @@
 # Save a Hard Disk Sentinel report for each data drive, one at a time, then
 # format those drives in parallel.
 #   default: 512-byte drives stay 512, 520-byte drives stay 520
-#   --to-520: 512-byte drives are reformatted to 520-byte sectors
-#   --to-512: 520-byte drives are reformatted to 512-byte sectors
+#   --to-520: every data drive is formatted to 520. A 512 becomes 520. A 520 is formatted again at 520.
+#   --to-512: every data drive is formatted to 512. A 520 becomes 512. A 512 is formatted again at 512.
 # The BOSS card (PCI 1b4b:9230) and the disk Linux booted from are never opened.
 # A double-click from the file manager is not root and may have no terminal.
 if [[ "${EUID}" -ne 0 ]]; then
@@ -263,11 +263,7 @@ skip_reason() {
 
 size_allowed() {
   local lbs=$1
-  case "$MODE" in
-    to520) [[ "$lbs" == "512" ]] ;;
-    to512) [[ "$lbs" == "520" ]] ;;
-    *) [[ "$lbs" == "512" || "$lbs" == "520" ]] ;;
-  esac
+  [[ "$lbs" == "512" || "$lbs" == "520" ]]
 }
 
 format_size_for() {
@@ -953,33 +949,15 @@ harvest_errors() {
 }
 
 error_brief() {
-  local serial=$1
-  local file="${META}/err-${serial}" code message joined="" status=""
+  local serial=$1 status=""
   if [[ -f "${META}/status-${serial}" ]]; then
     status=$(<"${META}/status-${serial}")
   fi
-  if [[ -f "$file" ]]; then
-    while IFS=$'\t' read -r _ code _ message; do
-      [[ -n "$message" ]] || continue
-      error_stops_format "$code" || continue
-      if [[ -n "$joined" ]]; then
-        joined+="; "
-      fi
-      joined+="$message"
-    done < "$file"
-  fi
-  if [[ -z "$joined" && "$status" == "format:failed" ]]; then
-    joined="unable to format"
-  fi
-  if [[ -z "$joined" ]]; then
-    printf '%s' '-'
+  if drive_has_errors "$serial" || [[ "$status" == "format:failed" || "$status" == "format:aborted" || "$status" == "report:failed" ]]; then
+    printf '%s' 'Error - check report'
     return 0
   fi
-  if ((${#joined} > 64)); then
-    printf '%s' "${joined:0:61}..."
-  else
-    printf '%s' "$joined"
-  fi
+  printf '%s' '-'
 }
 
 first_error_progress() {
@@ -1509,8 +1487,8 @@ main() {
 
   if [[ ${#chosen_names[@]} -eq 0 ]]; then
     case "$MODE" in
-      to520) say "No 512-byte data drives to reformat to 520." ;;
-      to512) say "No 520-byte data drives to reformat to 512." ;;
+      to520) say "No 512-byte or 520-byte data drives to format to 520." ;;
+      to512) say "No 512-byte or 520-byte data drives to format to 512." ;;
       *) say "No 512-byte or 520-byte data drives to process." ;;
     esac
     hold_window
