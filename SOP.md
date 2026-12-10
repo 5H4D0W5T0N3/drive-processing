@@ -6,19 +6,19 @@ Open the `drive-processing` folder on the Desktop. Before you click a script, wa
 
 Click one of the script files. A terminal window opens across the screen and asks for the password. The text is sized so every column fits and the drive rows stay on screen. Blank lines separate each step.
 
-## Process mix of 512 and 520 byte drives.sh
+## Process mix of 512 to 512 and 520 to 520 byte drives.sh
 
 Use this for a normal drive.
 
 A 512-byte drive stays 512. A 520-byte drive stays 520.
 
-## Block 512 byte drives to 520.sh
+## Block all drives to 520.sh
 
 Use this when every data drive must be 520 bytes per sector. A 512-byte drive becomes 520. A drive that is already 520 is formatted again at 520. The boot drives are skipped.
 
 Changing the sector size is the format. You do not format the drive first. This one step erases the drive and sets the new sector size.
 
-## Block 520 byte drives to 512.sh
+## Block all drives to 512.sh
 
 Use this when every data drive must be 512 bytes per sector. A 520-byte drive becomes 512. A drive that is already 512 is formatted again at 512. The boot drives are skipped.
 
