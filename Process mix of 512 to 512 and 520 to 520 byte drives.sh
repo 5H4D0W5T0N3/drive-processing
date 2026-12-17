@@ -425,7 +425,7 @@ print_controller_warning() {
   else
     say "Linux can format only the ${visible} data drives it can see. The others are not available yet."
   fi
-  say "Reseat the SAS cables from the PERC to the backplane. The PERC has to be in HBA mode. RAID mode hides the physical drives."
+  say "The PERC keeps a drive hidden when it marks the drive unsupported or foreign. HBA mode does not hand those drives to Linux."
 }
 
 onedrive_monitor_running() {

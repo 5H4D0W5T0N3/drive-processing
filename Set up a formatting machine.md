@@ -8,7 +8,7 @@ The scripts are the same on every machine. GitHub is the copy they share: `https
 
 The operating system goes on the 146 GB drive, serial `6SD20LTF0000B122JU2A`. That drive is 2.5 inch, so a 12-bay LFF chassis needs a 3.5 inch tray.
 
-1. In the Dell setup menu, set the PERC to HBA mode before installing. HBA mode removes existing RAID volumes. RAID mode shows one virtual disk, and the format tool cannot see the physical drives behind it. Moving the BOSS card onto this machine brings the operating system. It does not bring the data controller. The PERC still has to be in HBA mode, and the SAS cables from the PERC to the backplane have to be seated, or the bays stay hidden.
+1. In the Dell setup menu, set the PERC to HBA mode before installing. HBA mode removes existing RAID volumes. RAID mode shows one virtual disk, and the format tool cannot see the physical drives behind it. Moving the BOSS card onto this machine brings the operating system. It does not bring the data controller. The PERC still has to be in HBA mode, and the SAS cables from the PERC to the backplane have to be seated, or the bays stay hidden. HBA mode on the H730 still does not show a drive the controller marks unsupported.
 2. Unplug every other disk. Install Xubuntu 24.04 onto that serial only. The username is `lynxtek`.
 3. Plug the data drives in after Ubuntu boots.
 

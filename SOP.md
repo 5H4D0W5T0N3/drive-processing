@@ -58,7 +58,7 @@ Do not unplug a drive until the window says the drives with no errors are ready 
 
 The disk this computer booted from is skipped. Every other disk in the RAID that holds that system is skipped too. On this server those are the two small SSDs on the BOSS card. The motherboard SATADOM is skipped too. The script does not open them. A data drive that used to sit in some other RAID is still processed. Extra SAS drives in the rear flex bay are included with the front drives.
 
-The script rescans the data controller, including a PERC, and counts a drive even when Linux leaves its transport blank. If the PERC reports a bad link on a slot, that drive is not in the list. Reseat the SAS cables to the backplane and set the PERC to HBA mode. RAID mode hides the physical drives.
+The script rescans the data controller, including a PERC, and counts a drive even when Linux leaves its transport blank. If the PERC reports a bad link on a slot, that drive is not in the list. A PERC H730 that is already in HBA mode still hides a drive it marks unsupported, and it hides a drive that still belongs to a foreign RAID. Clearing the foreign config can show the healthy drive. An unsupported drive stays hidden.
 
 ## Update scripts.sh
 
