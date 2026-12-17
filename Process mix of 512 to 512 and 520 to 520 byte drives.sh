@@ -56,16 +56,19 @@ launch_terminal() {
   exec x-terminal-emulator -e "$cmd"
 }
 
-if [[ "${EUID}" -ne 0 ]]; then
+if [[ "${DRIVE_PROCESS_SOURCE_ONLY:-}" != 1 && "${EUID}" -ne 0 ]]; then
   if [[ -t 1 ]]; then
     exec sudo -- "$0" "$@"
   else
     launch_terminal "$@"
   fi
 fi
-set -euo pipefail
-export LC_ALL=C
-cd /
+if [[ "${DRIVE_PROCESS_SOURCE_ONLY:-}" != 1 ]]; then
+  set -euo pipefail
+  export LC_ALL=C
+  cd /
+fi
+: "${SYS_ROOT:=/sys}"
 
 HDS_BIN="/home/lynxtek/Desktop/drive-processing/HDSentinel"
 REP_DIR="/home/lynxtek/Desktop/drive-reports"
@@ -310,9 +313,133 @@ collect_boot_disks() {
   done < <(findmnt -nro SOURCE -t swap 2>/dev/null || true)
 }
 
+# Motherboard SATADOM and USB sticks use AHCI or USB. Backplane drives on a
+# MegaRAID do not show up as TRAN=sas, so the host driver is what counts.
+disk_host_proc() {
+  local name=$1 devpath host
+  devpath=$(readlink -f "${SYS_ROOT}/block/${name}/device" 2>/dev/null || true)
+  [[ -n "$devpath" ]] || return 0
+  if [[ "$devpath" =~ /host([0-9]+)/ ]]; then
+    host=${BASH_REMATCH[1]}
+    if [[ -r "${SYS_ROOT}/class/scsi_host/host${host}/proc_name" ]]; then
+      tr -d '[:space:]' < "${SYS_ROOT}/class/scsi_host/host${host}/proc_name"
+    fi
+  fi
+}
+
+onboard_or_usb_proc() {
+  case "$1" in
+    ahci|ata_piix|sata_sil|sata_nv|sata_via|usb-storage|uas|ums*|umass) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_data_hba_proc() {
+  case "$1" in
+    megaraid_sas|mpt3sas|mpt2sas|mptsas|mpi3mr|smartpqi|hpsa|aacraid|pm80xx|isci) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+list_data_hba_hosts() {
+  local path proc
+  shopt -s nullglob
+  for path in "${SYS_ROOT}"/class/scsi_host/host*; do
+    [[ -r "$path/proc_name" ]] || continue
+    proc=$(tr -d '[:space:]' < "$path/proc_name")
+    if is_data_hba_proc "$proc"; then
+      basename "$path"
+    fi
+  done
+  shopt -u nullglob
+}
+
+rescan_data_hosts() {
+  local host scan
+  while IFS= read -r host; do
+    [[ -n "$host" ]] || continue
+    scan="${SYS_ROOT}/class/scsi_host/${host}/scan"
+    if [[ -w "$scan" ]]; then
+      echo "- - -" > "$scan" || true
+    fi
+  done < <(list_data_hba_hosts)
+}
+
+disk_counts_as_data() {
+  local name=$1 rem proc
+  rem=$(tr -d '[:space:]' < "${SYS_ROOT}/block/${name}/removable" 2>/dev/null || printf '1')
+  [[ "$rem" == "1" ]] && return 1
+  proc=$(disk_host_proc "$name")
+  [[ -n "$proc" ]] || return 1
+  onboard_or_usb_proc "$proc" && return 1
+  return 0
+}
+
+count_visible_data_drives() {
+  local path name n=0
+  shopt -s nullglob
+  for path in "${SYS_ROOT}"/block/sd*; do
+    name=$(basename "$path")
+    if disk_counts_as_data "$name"; then
+      n=$((n + 1))
+    fi
+  done
+  shopt -u nullglob
+  printf '%s' "$n"
+}
+
+# Slots the RAID firmware already called a bad link are not disks Linux can
+# format. Stay quiet when every reported slot is already visible.
+print_controller_warning() {
+  local visible=$1 text=$2 slots access msg=""
+  slots=$(printf '%s\n' "$text" | awk '
+    /phy bad for slot [0-9]+/ {
+      line = $0
+      sub(/.*slot /, "", line)
+      sub(/[^0-9].*/, "", line)
+      if (line ~ /^[0-9]+$/) slots[line] = 1
+    }
+    END {
+      n = 0
+      for (s in slots) n++
+      print n
+    }
+  ')
+  access=$(printf '%s\n' "$text" | grep -c 'Unable to access device PD' || true)
+  slots=${slots:-0}
+  access=${access:-0}
+  if [[ "$slots" -gt "$visible" ]]; then
+    msg="The RAID controller reports a bad link on ${slots} backplane slots."
+  fi
+  if [[ "$access" -gt "$visible" ]]; then
+    if [[ -n "$msg" ]]; then
+      msg="${msg} It cannot open ${access} drives."
+    else
+      msg="The RAID controller cannot open ${access} drives."
+    fi
+  fi
+  [[ -n "$msg" ]] || return 0
+  say "$msg"
+  if [[ "$visible" == "1" ]]; then
+    say "Linux can format only the 1 data drive it can see. The others are not available yet."
+  else
+    say "Linux can format only the ${visible} data drives it can see. The others are not available yet."
+  fi
+  say "Reseat the SAS cables from the PERC to the backplane. The PERC has to be in HBA mode. RAID mode hides the physical drives."
+}
+
+onedrive_monitor_running() {
+  local owner=$1
+  if [[ -n "${FAKE_ONEDRIVE_MONITOR:-}" ]]; then
+    [[ "${FAKE_ONEDRIVE_MONITOR}" == "running" ]]
+    return
+  fi
+  pgrep -x -u "$owner" onedrive >/dev/null 2>&1
+}
+
 skip_reason() {
   local name=$1
-  local ctrl id lbs rem joined="" reason
+  local ctrl id lbs rem joined="" reason proc=""
   local -a reasons=()
   if ! ctrl=$(read_controller "$name"); then
     printf 'no-storage-controller'
@@ -321,6 +448,11 @@ skip_reason() {
   id=${ctrl%% *}
   if [[ "$id" == "$BOSS_ID" ]]; then
     reasons+=("boss-controller ${BOSS_ID}")
+  else
+    proc=$(disk_host_proc "$name")
+    if onboard_or_usb_proc "$proc"; then
+      reasons+=("onboard-sata")
+    fi
   fi
   if [[ -n "${ROOT_DISKS[$name]:-}" ]]; then
     reasons+=("boot-disk")
@@ -693,6 +825,10 @@ sync_reports() {
   fi
   home=$(getent passwd "$owner" | cut -d: -f6)
   [[ -n "$home" && -f "${home}/.config/onedrive/config" ]] || return 0
+  if onedrive_monitor_running "$owner"; then
+    say "OneDrive monitor is already running. It uploads the report folder."
+    return 0
+  fi
   mkdir -p "$LOG_DIR"
   (
     flock -n 8 || exit 0
@@ -1508,26 +1644,26 @@ main() {
   gap
 
   # Drives on the backplane show up one after another. Wait until no new
-  # SAS drive appears for 30 seconds, so a drive that links late is included.
-  local prev_sas=-1 sas_count scan_try stable=0
-  say "Waiting for SAS drives to finish appearing."
+  # data drive appears for 30 seconds, so a drive that links late is included.
+  # MegaRAID disks have a blank transport, so count the HBA's disks, not TRAN=sas.
+  local prev_data=-1 data_count scan_try stable=0
+  say "Waiting for data drives to finish appearing."
   for scan_try in $(seq 1 40); do
-    if [[ -w /sys/class/scsi_host/host1/scan ]]; then
-      echo "- - -" > /sys/class/scsi_host/host1/scan || true
-    fi
+    rescan_data_hosts
     sleep 3
-    sas_count=$(lsblk -dn -o NAME,TRAN | awk '$2=="sas" { n++ } END { print n+0 }')
-    say "SAS drives visible: ${sas_count}"
-    if [[ "$sas_count" == "$prev_sas" && "$sas_count" -gt 0 ]]; then
+    data_count=$(count_visible_data_drives)
+    say "Data drives visible: ${data_count}"
+    if [[ "$data_count" == "$prev_data" && "$data_count" -gt 0 ]]; then
       stable=$((stable + 3))
       if [[ "$stable" -ge 30 ]]; then
         break
       fi
     else
       stable=0
-      prev_sas=$sas_count
+      prev_data=$data_count
     fi
   done
+  print_controller_warning "$data_count" "$(journalctl -k -b --no-pager -o cat 2>/dev/null || true)"
   gap
 
   shopt -s nullglob
@@ -1877,4 +2013,6 @@ print_error_report() {
   done
 }
 
-main "$@"
+if [[ "${DRIVE_PROCESS_SOURCE_ONLY:-}" != 1 ]]; then
+  main "$@"
+fi

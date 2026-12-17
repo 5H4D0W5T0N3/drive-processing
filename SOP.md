@@ -56,7 +56,9 @@ When the batch finishes, drives with errors are listed again: bay, serial, healt
 
 Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. The window stays open until you press Enter. A line of plain dashes separates each drive.
 
-The disk this computer booted from is skipped. Every other disk in the RAID that holds that system is skipped too. On this server those are the two small SSDs on the BOSS card. The script does not open them. A data drive that used to sit in some other RAID is still processed. Extra SAS drives in the rear flex bay are included with the front drives.
+The disk this computer booted from is skipped. Every other disk in the RAID that holds that system is skipped too. On this server those are the two small SSDs on the BOSS card. The motherboard SATADOM is skipped too. The script does not open them. A data drive that used to sit in some other RAID is still processed. Extra SAS drives in the rear flex bay are included with the front drives.
+
+The script rescans the data controller, including a PERC, and counts a drive even when Linux leaves its transport blank. If the PERC reports a bad link on a slot, that drive is not in the list. Reseat the SAS cables to the backplane and set the PERC to HBA mode. RAID mode hides the physical drives.
 
 ## Update scripts.sh
 
