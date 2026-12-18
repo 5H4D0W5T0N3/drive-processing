@@ -98,4 +98,15 @@ if drive_has_errors "WORN"; then
   exit 1
 fi
 
+[[ "$(progress_text format:complete 0 1)" == "Ready to Remove" ]]
+[[ "$(progress_text format:complete 1 1)" == "complete, has errors" ]]
+[[ "$(progress_text format:complete 0 0)" == "complete" ]]
+[[ "$(progress_text 'format:12.50%' 0 1)" == "12.50%" ]]
+FAKE_UPLOADED="AAA,BBB"
+report_uploaded AAA
+if report_uploaded CCC; then
+  printf 'a missing upload was treated as uploaded\n' >&2
+  exit 1
+fi
+
 printf 'ok\n'

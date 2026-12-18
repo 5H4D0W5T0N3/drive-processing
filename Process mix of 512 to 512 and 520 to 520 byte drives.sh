@@ -428,6 +428,44 @@ print_controller_warning() {
   say "The PERC keeps a drive hidden when it marks the drive unsupported or foreign. HBA mode does not hand those drives to Linux."
 }
 
+# syncStatus Y in the OneDrive client database means that file reached the server.
+# The monitor keeps the database locked, so read a copy.
+refresh_uploaded_cache() {
+  local owner home db copy
+  owner=$(desktop_user)
+  [[ -n "$owner" ]] || owner="lynxtek"
+  home=$(getent passwd "$owner" | cut -d: -f6)
+  db="${home}/.config/onedrive/items.sqlite3"
+  [[ -r "$db" && -n "${META:-}" ]] || return 1
+  copy=$(mktemp "${META}/od.XXXXXX")
+  cp -a "$db" "$copy" || { rm -f "$copy"; return 1; }
+  [[ -r "${db}-wal" ]] && cp -a "${db}-wal" "${copy}-wal" || true
+  python3 -c '
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+for (name,) in con.execute("SELECT name FROM item WHERE syncStatus=? AND name LIKE ?", ("Y", "%.txt")):
+    if name.endswith(".txt"):
+        print(name[:-4])
+' "$copy" > "${META}/uploaded-cache" || true
+  rm -f "$copy" "${copy}-wal"
+}
+
+report_uploaded() {
+  local serial=$1 now stamp=0
+  if [[ -n "${FAKE_UPLOADED+x}" ]]; then
+    [[ ",${FAKE_UPLOADED}," == *",${serial},"* ]]
+    return
+  fi
+  [[ -n "${META:-}" ]] || return 1
+  now=$(date +%s)
+  [[ -f "${META}/uploaded-stamp" ]] && stamp=$(<"${META}/uploaded-stamp")
+  if [[ ! -s "${META}/uploaded-cache" || $((now - stamp)) -ge 5 ]]; then
+    refresh_uploaded_cache || true
+    printf '%s\n' "$now" > "${META}/uploaded-stamp"
+  fi
+  [[ -f "${META}/uploaded-cache" ]] && grep -qx "$serial" "${META}/uploaded-cache"
+}
+
 onedrive_monitor_running() {
   local owner=$1
   if [[ -n "${FAKE_ONEDRIVE_MONITOR:-}" ]]; then
@@ -758,20 +796,6 @@ if n in (512, 520):
 ' "$body"
 }
 
-capacity_from_model() {
-  local model=$1 gb=""
-  if [[ "$model" =~ CLAR([0-9]{3,4}) ]]; then
-    gb="${BASH_REMATCH[1]}"
-  elif [[ "$model" =~ (^|[^A-Z0-9])ST(1000|1200|1600|1800|2000|3000|4000|6000|8000)([^0-9]|$) ]]; then
-    gb="${BASH_REMATCH[2]}"
-  elif [[ "$model" =~ EG0([0-9]{3}) ]]; then
-    gb="${BASH_REMATCH[1]}"
-  fi
-  [[ -n "$gb" ]] || return 0
-  gb=$((10#$gb))
-  label_bytes $((gb * 1000000000))
-}
-
 # Linux shows 0B, and logical block size 512, when READ CAPACITY failed.
 # apply_mode_capacity already filled the size from the mode page when it could.
 # The report is the fallback, and its Bytes Per Sector corrects a 520 the page missed.
@@ -783,9 +807,6 @@ note_reported_capacity() {
     bytes=$(capacity_from_report "$body" || true)
     if [[ -n "${bytes:-}" && "$bytes" != "0" ]]; then
       labeled=$(label_bytes "$bytes")
-    fi
-    if [[ -z "$labeled" ]]; then
-      labeled=$(capacity_from_model "$(meta_value "$serial" model)")
     fi
     if [[ -n "$labeled" ]]; then
       printf '%s\n' "$labeled" > "${META}/capacity-${serial}"
@@ -853,11 +874,11 @@ enrich_dell_pn() {
   fi
   local health
   health=$(awk '
-    /Health/ && /\?/ && !/%/ {
+    /^[[:space:]]*Health[[:space:].]*:/ && /\?/ && !/%/ {
       print "Unknown"
       exit
     }
-    /Health/ && /%/ {
+    /^[[:space:]]*Health[[:space:].]*:/ && /%/ {
       line = $0
       if (match(line, /[0-9]+[[:space:]]*%/)) {
         pct = substr(line, RSTART, RLENGTH)
@@ -1035,6 +1056,33 @@ format_status() {
     format:*) printf '%s' "${1#format:}" ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+# Ready to Remove is the only pull-out word. It needs a clean format and a
+# report the OneDrive client has marked uploaded. An error keeps the drive here.
+progress_text() {
+  local st=$1 errors=$2 uploaded=$3 prog
+  prog=$(format_status "$st")
+  if [[ "$st" == "format:complete" && "$errors" == "0" && "$uploaded" == "1" ]]; then
+    printf 'Ready to Remove'
+    return 0
+  fi
+  if [[ "$errors" == "1" && ( "$prog" == "complete" || "$prog" == "dry-run done" ) ]]; then
+    printf '%s, has errors' "$prog"
+    return 0
+  fi
+  printf '%s' "$prog"
+}
+
+progress_label() {
+  local st=$1 serial=$2 errors=0 uploaded=0
+  if drive_has_errors "$serial"; then
+    errors=1
+  fi
+  if report_uploaded "$serial"; then
+    uploaded=1
+  fi
+  progress_text "$st" "$errors" "$uploaded"
 }
 
 report_written() {
@@ -1296,10 +1344,7 @@ status_row() {
   st=$(<"${META}/status-${serial}")
   now=$(meta_value "$serial" now)
   to=$(meta_value "$serial" to)
-  prog=$(format_status "$st")
-  if [[ "$prog" == "complete" || "$prog" == "dry-run done" ]] && drive_has_errors "$serial"; then
-    prog="${prog}, has errors"
-  fi
+  prog=$(progress_label "$st" "$serial")
   printf '%s\x1f' \
     "$(meta_value "$serial" bay)" \
     "$serial" \
@@ -1349,7 +1394,7 @@ cell_color() {
       case "$text" in
         *failed*|*aborted*) printf '\033[31m' ;;
         *has\ errors*|*%*|reading\ report|starting|arming) printf '\033[33m' ;;
-        complete|dry-run\ done) printf '\033[32m' ;;
+        "Ready to Remove"|complete|dry-run\ done) printf '\033[32m' ;;
         *) printf '\033[37m' ;;
       esac
       ;;
