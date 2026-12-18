@@ -38,7 +38,7 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow |
 | PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
-| Capacity | Drive capacity. Linux's size when it has one, such as 931.5G. When Linux shows 0B, the size from the drive report, such as 1.2T |
+| Capacity | Drive capacity. Linux's size when it has one, such as 931.5G. When Linux shows 0B, the size from the drive's mode page (block count times sector size), read before the format starts. If that page is missing, the size from the drive report |
 | Interface | SAS or SATA |
 | Speed | Link speed, such as 6Gbps, 12Gbps, or 24Gbps |
 | RPM | Spin speed. Solid state drives leave this blank |

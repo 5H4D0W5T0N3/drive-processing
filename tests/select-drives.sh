@@ -81,4 +81,27 @@ if onedrive_monitor_running lynxtek; then
   exit 1
 fi
 
+printf '\xd7\x00\x10\x08\x74\x70\x6d\xb0\x00\x00\x02\x00' > "$root/sdb.bin"
+read -r blocks length < <(parse_mode_sense6 "$root/sdb.bin")
+[[ "$blocks" == "1953525168" && "$length" == "512" ]]
+[[ "$(label_binary_bytes $((blocks * length)))" == "931.5G" ]]
+printf '\xcf\x00\x10\x08\x8b\xba\x0c\xb0\x00\x00\x02\x00' > "$root/sdd.bin"
+read -r blocks length < <(parse_mode_sense6 "$root/sdd.bin")
+[[ "$blocks" == "2344225968" && "$length" == "512" ]]
+[[ "$(label_binary_bytes $((blocks * length)))" == "1.1T" ]]
+printf '\xd7\x00\x10\x08\x74\x70\x6d\xb0\x00\x00\x02\x08' > "$root/s520.bin"
+read -r blocks length < <(parse_mode_sense6 "$root/s520.bin")
+[[ "$blocks" == "1953525168" && "$length" == "520" ]]
+[[ "$(label_binary_bytes $((blocks * length)))" == "946.1G" ]]
+printf '\xd7\x00\x10\x00\x74\x70\x6d\xb0\x00\x00\x02\x00' > "$root/empty.bin"
+if parse_mode_sense6 "$root/empty.bin" >/dev/null 2>&1; then
+  printf 'empty block descriptor was accepted\n' >&2
+  exit 1
+fi
+printf '\xd7\x00\x10\x08\x00\x00\x00\x64\x00\x00\x02\x00' > "$root/tiny.bin"
+if parse_mode_sense6 "$root/tiny.bin" >/dev/null 2>&1; then
+  printf 'tiny geometry was accepted\n' >&2
+  exit 1
+fi
+
 printf 'ok\n'

@@ -601,8 +601,98 @@ print("-" if rpm <= 1 else rpm)
 
 drive_capacity() {
   local name=$1 size=""
-  size=$(lsblk -dn -o SIZE "/dev/${name}" 2>/dev/null | awk 'NF {print; exit}')
+  if [[ -r "${META:-}/mode-cap-${name}" ]]; then
+    tr -d '[:space:]' < "${META}/mode-cap-${name}"
+    return 0
+  fi
+  # lsblk right-aligns SIZE, so "0B" arrives with leading spaces. Keep the
+  # token only, or a later blank check never matches.
+  size=$(lsblk -dn -o SIZE "/dev/${name}" 2>/dev/null | awk 'NF {print $1; exit}')
   printf '%s' "${size:--}"
+}
+
+# Same rounding lsblk uses, so a mode-page size sits in the column next to a
+# size Linux read itself.
+label_binary_bytes() {
+  python3 -c '
+import sys
+n = int(sys.argv[1])
+units = "BKMGTPE"
+if n < 1024:
+    print(f"{n}B")
+    raise SystemExit
+exp = 0
+frac = n
+rem = 0
+while frac >= 1024 and exp < 6:
+    rem = frac % 1024
+    frac //= 1024
+    exp += 1
+tenth = (rem * 10) // 1024
+if (rem * 10) % 1024 >= 512:
+    tenth += 1
+if tenth >= 10:
+    frac += 1
+    tenth = 0
+suf = units[exp]
+print(f"{frac}.{tenth}{suf}" if tenth else f"{frac}{suf}")
+' "$1"
+}
+
+# MODE SENSE(6) still returns the last formatted geometry when READ CAPACITY
+# fails and Linux shows 0B. These Dell SAS drives put a 32-bit block count in
+# the first four descriptor bytes and the block length in the next four.
+# A healthy 1.2T drive's page matches the size Linux already printed.
+parse_mode_sense6() {
+  python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read()
+if len(b) < 4:
+    raise SystemExit(1)
+desc_len = b[3]
+desc = b[4:4 + desc_len]
+if desc_len >= 16 and len(desc) >= 16:
+    blocks = int.from_bytes(desc[0:8], "big")
+    length = int.from_bytes(desc[12:16], "big")
+elif desc_len >= 8 and len(desc) >= 8:
+    blocks = int.from_bytes(desc[0:4], "big")
+    length = int.from_bytes(desc[4:8], "big")
+else:
+    raise SystemExit(1)
+if blocks <= 0 or blocks >= 0xFFFFFFFF:
+    raise SystemExit(1)
+if length not in (512, 520, 4096, 4160):
+    raise SystemExit(1)
+if blocks * length < 1024 ** 3:
+    raise SystemExit(1)
+print(blocks, length)
+' "$1"
+}
+
+# Fill the capacity column, and the real sector size, before the first table
+# paint. Read Capacity is what failed. This does not format the drive.
+apply_mode_capacity() {
+  local name=$1 dev="/dev/${name}" size="" raw="" geom="" blocks="" length="" labeled=""
+  size=$(lsblk -dn -o SIZE "$dev" 2>/dev/null | awk 'NF {print $1; exit}')
+  if ! capacity_is_blank "$size"; then
+    return 0
+  fi
+  command -v sg_raw >/dev/null 2>&1 || return 0
+  raw=$(mktemp "${META}/mode.XXXXXX")
+  if ! timeout 8 sg_raw -r 16 -o "$raw" "$dev" 1a 00 3f 00 10 00 >/dev/null 2>&1; then
+    rm -f "$raw"
+    return 0
+  fi
+  geom=$(parse_mode_sense6 "$raw" 2>/dev/null || true)
+  rm -f "$raw"
+  [[ -n "$geom" ]] || return 0
+  read -r blocks length <<< "$geom"
+  labeled=$(label_binary_bytes $((blocks * length)))
+  [[ -n "$labeled" ]] || return 0
+  printf '%s\n' "$labeled" > "${META}/mode-cap-${name}"
+  if [[ "$length" == "512" || "$length" == "520" ]]; then
+    printf '%s\n' "$length" > "${META}/disk-lbs-${name}"
+  fi
 }
 
 capacity_is_blank() {
@@ -682,8 +772,9 @@ capacity_from_model() {
   label_bytes $((gb * 1000000000))
 }
 
-# Linux shows 0B, and logical block size 512, when it never read the capacity.
-# That is how a 520-byte drive looks. The report has the real size.
+# Linux shows 0B, and logical block size 512, when READ CAPACITY failed.
+# apply_mode_capacity already filled the size from the mode page when it could.
+# The report is the fallback, and its Bytes Per Sector corrects a 520 the page missed.
 note_reported_capacity() {
   local serial=$1 name=$2 body=$3
   local current bytes labeled="" sector
@@ -1764,6 +1855,7 @@ main() {
     fi
     printf '%s\n' "$model" > "${META}/model-${serial}"
     printf '%s\n' "$name" > "${META}/dev-at-report-${serial}"
+    apply_mode_capacity "$name"
     save_drive_facts "$name" "$serial"
     SELECTED+=("$serial")
     # Keep earlier runs in this file. The report txt is replaced; the log is not.
