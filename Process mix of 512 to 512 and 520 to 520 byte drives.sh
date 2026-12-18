@@ -853,6 +853,10 @@ enrich_dell_pn() {
   fi
   local health
   health=$(awk '
+    /Health/ && /\?/ && !/%/ {
+      print "Unknown"
+      exit
+    }
     /Health/ && /%/ {
       line = $0
       if (match(line, /[0-9]+[[:space:]]*%/)) {
@@ -1252,13 +1256,18 @@ note_unknown_health() {
 }
 
 harvest_errors() {
-  local serial=$1 extra=${2:-} now
+  local serial=$1 extra=${2:-} now slice=""
   [[ -n "$META" ]] || return 0
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   if [[ -n "$extra" ]]; then
     harvest_file "$serial" "$extra" "$now"
   fi
-  harvest_file "$serial" "${LOG_DIR}/${serial}.log" "$now"
+  if [[ -f "${LOG_DIR}/${serial}.log" ]]; then
+    slice=$(mktemp "${META}/slice.XXXXXX")
+    format_log_current "${LOG_DIR}/${serial}.log" > "$slice" || true
+    harvest_file "$serial" "$slice" "$now"
+    rm -f "$slice"
+  fi
   note_unknown_health "$serial" "$now"
 }
 
@@ -1588,28 +1597,61 @@ write_report() {
   publish "$report"
 }
 
+# The per-drive log is appended across runs. An older run can leave a NUL in
+# the file, and grep then skips every line after it, so a live format stays
+# at "report done". Only the text after the latest SG_FORMAT START counts.
+format_log_current() {
+  local log=$1
+  [[ -f "$log" ]] || return 0
+  # Drop NULs. An older run leaves them in this file, and grep then hides
+  # every later line. Keep the text after this run's report marker so a
+  # previous format's "Complete" or sense key cannot decide this run.
+  tr -d '\000' < "$log" | awk '
+    index($0, "=== REPORT START") {
+      rep = $0 "\n"
+      saw_report = 1
+      next
+    }
+    index($0, "SG_FORMAT START") {
+      if (saw_report) rep = rep $0 "\n"
+      fmt = $0 "\n"
+      saw_fmt = 1
+      next
+    }
+    saw_report { rep = rep $0 "\n" }
+    saw_fmt && !saw_report { fmt = fmt $0 "\n" }
+    END {
+      if (saw_report) printf "%s", rep
+      else if (saw_fmt) printf "%s", fmt
+    }
+  '
+}
+
 # sg_format exits 0 and prints "FORMAT UNIT Complete" when the drive stops
 # reporting progress, including after a deferred hardware error. That is not
-# a finished format.
+# a finished format. A sense key from an older run in the same file is not
+# this format's failure.
 format_sense_failed() {
   local log=$1
-  awk '
-    /SG_FORMAT START/ { in_fmt = 1 }
+  format_log_current "$log" | awk '
+    /SG_FORMAT START/ { in_fmt = 1; bad = 0 }
     in_fmt && /Sense key:/ {
       if ($0 ~ /Hardware Error|Medium Error|Aborted Command|Illegal Request|Data Protect|Miscompare/)
         bad = 1
     }
     END { exit(bad ? 0 : 1) }
-  ' "$log"
+  '
 }
 
 update_format_status() {
   local serial=$1
   local log="${LOG_DIR}/${serial}.log"
-  local line="" pct="" rc=""
+  local line="" pct="" rc="" text=""
   [[ -f "$log" ]] || return 0
   harvest_errors "$serial"
-  line=$(grep -E 'SG_FORMAT START|commence in|in progress,|FORMAT UNIT Complete|FORMAT UNIT failed|SG_FORMAT END' "$log" 2>/dev/null | tail -n 1 || true)
+  text=$(format_log_current "$log" || true)
+  [[ -n "$text" ]] || return 0
+  line=$(printf '%s\n' "$text" | grep -a -E 'SG_FORMAT START|commence in|in progress,|FORMAT UNIT Complete|FORMAT UNIT failed|SG_FORMAT END' | tail -n 1 || true)
   case "$line" in
     *"SG_FORMAT END"*)
       rc=$(sed -n 's/.*exit=\([0-9][0-9]*\).*/\1/p' <<<"$line")

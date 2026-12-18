@@ -32,10 +32,10 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | --- | --- |
 | Bay | The slot on the backplane. The first slot is 0. An empty slot is skipped, so the numbers can have a gap |
 | Serial | Drive serial number. This is also the report file name |
-| Sector | Size now, then the size it will be formatted to. A 520-byte drive formatted to 512 shows 520 --> 512. A drive that stays 512 shows 512 --> 512 |
+| Sector | Size now, then the size it will be formatted to. A 520-byte drive formatted to 512 shows 520 --> 512. A drive that stays 512 shows 512 --> 512. A drive Linux shows as 0B is not assumed to be 520. The number comes from the mode page block size, or from Bytes Per Sector in the report |
 | Report | yes after that drive's report file is written |
-| Progress | Percent done, then complete. Yellow while it is running. Green when the format finishes clean. Red when the drive could not format |
-| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow |
+| Progress | Percent done, then complete. complete means sg_format finished and the drive reported no fatal sense. A solid-state drive can finish in about a minute. report done means the report is saved and this row has not yet seen a format line. Yellow while it is running. Green when the format finishes clean. Red when the drive could not format |
+| Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow. Unknown when the report says the health is unknown |
 | PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
 | Capacity | Drive capacity. Linux's size when it has one, such as 931.5G. When Linux shows 0B, the size from the drive's mode page (block count times sector size), read before the format starts. If that page is missing, the size from the drive report |
