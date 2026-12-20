@@ -1,6 +1,6 @@
 # How to process a drive
 
-This erases the drive. Everything on it will be gone.
+This erases the drive. Everything on it will be gone. If a data drive in a bay has a volume mounted, the script unmounts it first. The boot disk, the operating-system disks, and the RAID that holds the system are left mounted.
 
 Open the `drive-processing` folder on the Desktop. Before you click a script, wait until every drive you want processed has a solid green light. Then wait 2 more minutes. On this server, a drive can take about a minute after the light turns on before Linux can see it. The script also waits until no new drive appears for 30 seconds.
 

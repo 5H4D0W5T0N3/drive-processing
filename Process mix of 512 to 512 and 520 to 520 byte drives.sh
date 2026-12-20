@@ -313,6 +313,73 @@ collect_boot_disks() {
   done < <(findmnt -nro SOURCE -t swap 2>/dev/null || true)
 }
 
+# The whole disk that owns a partition, LVM volume, or RAID member.
+parent_disk_of() {
+  local dev=$1 pk
+  dev=${dev#/dev/}
+  [[ -n "$dev" ]] || return 1
+  dev=$(basename "$(readlink -f "/dev/${dev}" 2>/dev/null || printf '/dev/%s' "$dev")")
+  while true; do
+    pk=$(lsblk -ndo PKNAME "/dev/${dev}" 2>/dev/null | awk 'NF {print; exit}')
+    [[ -n "$pk" && "$pk" != "$dev" ]] || break
+    dev=$pk
+  done
+  printf '%s' "$dev"
+}
+
+# Unmount filesystems and swap that sit on one data disk. Boot, OS, and the
+# RAID that holds the system are refused. A software RAID or LVM holder is
+# left alone, and the caller stops before formatting that disk.
+unmount_data_disk() {
+  local name=$1 target src disk holder
+  if [[ -n "$(skip_reason "$name")" || -n "${ROOT_DISKS[$name]:-}" ]]; then
+    printf 'refusing to unmount /dev/%s\n' "$name" >&2
+    return 1
+  fi
+  while IFS= read -r src; do
+    [[ "$src" == /dev/* ]] || continue
+    disk=$(parent_disk_of "$src" || true)
+    [[ "$disk" == "$name" ]] || continue
+    swapoff "$src" || return 1
+  done < <(awk 'NR > 1 {print $1}' /proc/swaps)
+  while IFS=$'\t' read -r target src; do
+    [[ "$src" == /dev/* && -n "$target" ]] || continue
+    disk=$(parent_disk_of "$src" || true)
+    [[ "$disk" == "$name" ]] || continue
+    umount "$target" || return 1
+  done < <(python3 -c '
+import json, subprocess
+raw = subprocess.check_output(["findmnt", "-J", "-o", "TARGET,SOURCE"], text=True)
+def walk(nodes):
+    for node in nodes:
+        yield node.get("target", ""), node.get("source", "")
+        yield from walk(node.get("children") or [])
+for target, source in walk(json.loads(raw).get("filesystems") or []):
+    print(f"{target}\t{source}")
+')
+  shopt -s nullglob
+  for holder in /sys/block/"$name"/holders/* /sys/block/"$name"/"$name"*/holders/*; do
+    if [[ -e "$holder" ]]; then
+      shopt -u nullglob
+      printf '/dev/%s is still held by %s\n' "$name" "$(basename "$holder")" >&2
+      return 1
+    fi
+  done
+  shopt -u nullglob
+  return 0
+}
+
+unmount_selected_disks() {
+  local name
+  for name in "$@"; do
+    if ! unmount_data_disk "$name"; then
+      say "FAIL could not unmount /dev/${name}. Formatting nothing."
+      return 1
+    fi
+  done
+  return 0
+}
+
 # Motherboard SATADOM and USB sticks use AHCI or USB. Backplane drives on a
 # MegaRAID do not show up as TRAN=sas, so the host driver is what counts.
 disk_host_proc() {
@@ -1931,6 +1998,10 @@ main() {
     NODEVS="$NODEV_JOINED"
   fi
   say "HDSentinel and sg_format will not open: ${NODEVS:-none}"
+  if ! unmount_selected_disks "${chosen_names[@]}"; then
+    hold_window
+    exit 1
+  fi
   gap
 
   local dev body discovered report_ok=1
@@ -2065,6 +2136,11 @@ main() {
     resolved_reason=$(skip_reason "$resolved")
     if [[ -n "$resolved_reason" ]]; then
       say "FAIL ${serial} is now /dev/${resolved} and is excluded (${resolved_reason}). Formatting nothing."
+      hold_window
+      exit 1
+    fi
+    if ! unmount_data_disk "$resolved"; then
+      say "FAIL could not unmount /dev/${resolved} before format. Formatting nothing."
       hold_window
       exit 1
     fi
