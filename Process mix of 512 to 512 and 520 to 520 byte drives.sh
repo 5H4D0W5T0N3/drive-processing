@@ -1801,6 +1801,12 @@ update_format_status() {
   text=$(format_log_current "$log" || true)
   [[ -n "$text" ]] || return 0
   line=$(printf '%s\n' "$text" | grep -a -E 'SG_FORMAT START|commence in|in progress,|FORMAT UNIT Complete|FORMAT UNIT failed|SG_FORMAT END' | tail -n 1 || true)
+  # An SSD is not done when FORMAT UNIT returns. The full write is still running.
+  if [[ "$text" == *"SSD full write pending"* && "$text" != *"SSD full write done"* && "$text" != *"SSD full write failed"* ]]; then
+    pct=$(printf '%s\n' "$text" | sed -n 's/.*in progress,[[:space:]]*\([0-9][0-9.]*\)%.*/\1/p' | tail -n 1)
+    note_status "$serial" "format:${pct:-0}%"
+    return 0
+  fi
   case "$line" in
     *"SG_FORMAT END"*)
       rc=$(sed -n 's/.*exit=\([0-9][0-9]*\).*/\1/p' <<<"$line")
@@ -1860,6 +1866,7 @@ disk_is_ssd() {
 ssd_write_capacity() {
   local serial=$1 name=$2 log=$3
   local sectors bytes written=0 pct=0 dd_pid rc=0
+  printf 'Format unit in progress, 0.00%% done\n'
   printf '1\n' > "/sys/block/${name}/device/rescan" || true
   sleep 1
   sectors=$(tr -d '[:space:]' < "/sys/block/${name}/size")
@@ -1906,6 +1913,9 @@ run_format() {
   {
     printf '=== SG_FORMAT START UTC: %s | Serial: %s | Device: /dev/%s | dry_run=%s ===\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$dev" "$DRY_RUN"
+    if disk_is_ssd "$dev" && [[ "$DRY_RUN" -ne 1 ]]; then
+      printf 'SSD full write pending\n'
+    fi
     printf 'logical_block_size=%s\n' "$(tr -d '[:space:]' < "/sys/block/${dev}/queue/logical_block_size")"
     printf 'command: stdbuf -oL -eL'
     printf ' %q' "${cmd[@]}"

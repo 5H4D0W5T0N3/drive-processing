@@ -143,6 +143,21 @@ stuck="${LOG_DIR}/STUCK.log"
 harvest_errors STUCK
 drive_has_errors STUCK
 
+ssd="${LOG_DIR}/SSDWRITE.log"
+{
+  printf '%s\n' '=== REPORT START UTC: 2026-12-20T19:00:00Z | Serial: SSDWRITE ==='
+  printf '%s\n' '=== SG_FORMAT START UTC: 2026-12-20T19:00:53Z | Serial: SSDWRITE ==='
+  printf '%s\n' 'SSD full write pending'
+  printf '%s\n' 'FORMAT UNIT Complete'
+  printf '%s\n' 'Format unit in progress, 12.50% done'
+} > "$ssd"
+update_format_status SSDWRITE
+[[ "$(<"${META}/status-SSDWRITE")" == "format:12.50%" ]]
+printf '%s\n' 'SSD full write done: 100 bytes on /dev/sda' >> "$ssd"
+printf '%s\n' '=== SG_FORMAT END UTC: 2026-12-20T19:40:00Z | Serial: SSDWRITE | exit=0 ===' >> "$ssd"
+update_format_status SSDWRITE
+[[ "$(<"${META}/status-SSDWRITE")" == "format:complete" ]]
+
 if [[ -b /dev/sda && -b /dev/sdd ]]; then
   disk_is_ssd sda
   if disk_is_ssd sdd; then
