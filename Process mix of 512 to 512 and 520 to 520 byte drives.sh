@@ -1848,11 +1848,58 @@ mode_sense_not_ready() {
   [[ "$text" == *"MODE SENSE"* && "$text" == *"Not Ready"* ]]
 }
 
+# Linux marks a solid-state drive as non-rotating. Those drives can finish
+# FORMAT UNIT in about a minute without writing the medium. A full format
+# has to write every block.
+disk_is_ssd() {
+  local name=$1 rotational
+  rotational=$(tr -d '[:space:]' < "/sys/block/${name}/queue/rotational" 2>/dev/null || printf '1')
+  [[ "$rotational" == "0" ]]
+}
+
+ssd_write_capacity() {
+  local serial=$1 name=$2 log=$3
+  local sectors bytes written=0 pct=0 dd_pid rc=0
+  printf '1\n' > "/sys/block/${name}/device/rescan" || true
+  sleep 1
+  sectors=$(tr -d '[:space:]' < "/sys/block/${name}/size")
+  bytes=$((sectors * 512))
+  if [[ "$bytes" -le 0 ]]; then
+    printf 'SSD full write failed: /dev/%s still reports no capacity\n' "$name"
+    return 1
+  fi
+  printf 'SSD full write: writing %s bytes on /dev/%s\n' "$bytes" "$name"
+  dd if=/dev/zero of="/dev/${name}" bs=16M conv=fsync status=none &
+  dd_pid=$!
+  while kill -0 "$dd_pid" 2>/dev/null; do
+    written=$(awk '/^write_bytes:/ {print $2}' "/proc/${dd_pid}/io" 2>/dev/null || printf '0')
+    if [[ "$written" =~ ^[0-9]+$ && "$bytes" -gt 0 ]]; then
+      pct=$(awk -v w="$written" -v b="$bytes" 'BEGIN { p = (w * 100) / b; if (p > 99.99) p = 99.99; printf "%.2f", p }')
+      printf 'Format unit in progress, %s%% done\n' "$pct"
+    fi
+    sleep 5
+  done
+  set +e
+  wait "$dd_pid"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'SSD full write failed on /dev/%s exit=%s\n' "$name" "$rc"
+    return 1
+  fi
+  printf 'SSD full write done: %s bytes on /dev/%s\n' "$bytes" "$name"
+  return 0
+}
+
 run_format() {
   local serial=$1 dev=$2 target=$3
   local log="${LOG_DIR}/${serial}.log"
   local -a cmd=(sg_format --format --size="$target" --verbose --timeout=21600)
   local -a unit_cmd=(sg_format --format --format --format --verbose --timeout=21600)
+  if disk_is_ssd "$dev"; then
+    cmd+=(--ip-def)
+    unit_cmd+=(--ip-def)
+  fi
   if [[ "$DRY_RUN" -eq 1 ]]; then
     cmd+=(--dry-run)
   fi
@@ -1876,6 +1923,11 @@ run_format() {
       stdbuf -oL -eL "${unit_cmd[@]}" "/dev/${dev}"
       rc=$?
       set -e
+    fi
+    if [[ "$rc" -eq 0 && "$DRY_RUN" -ne 1 ]] && disk_is_ssd "$dev"; then
+      if ! ssd_write_capacity "$serial" "$dev" "$log"; then
+        rc=1
+      fi
     fi
     printf '=== SG_FORMAT END UTC: %s | Serial: %s | exit=%s ===\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$rc"

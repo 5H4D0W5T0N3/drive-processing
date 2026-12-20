@@ -143,4 +143,12 @@ stuck="${LOG_DIR}/STUCK.log"
 harvest_errors STUCK
 drive_has_errors STUCK
 
+if [[ -b /dev/sda && -b /dev/sdd ]]; then
+  disk_is_ssd sda
+  if disk_is_ssd sdd; then
+    printf 'a spinning disk was treated as an SSD\n' >&2
+    exit 1
+  fi
+fi
+
 printf 'ok\n'
