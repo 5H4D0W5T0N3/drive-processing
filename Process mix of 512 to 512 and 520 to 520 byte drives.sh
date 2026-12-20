@@ -1212,6 +1212,16 @@ harvest_file() {
     }
     function flush_sense(    ts, code, msg) {
       if (!pending) return
+      # A Not Ready reply to the opening mode sense is why the format was
+      # retried. If that format then finished, this reply is not a drive error.
+      if (sense ~ /Not Ready/ && fmt_complete) {
+        pending = 0
+        sense = ""
+        addl = ""
+        lba = ""
+        fru = ""
+        return
+      }
       ts = (end_ts != "" ? end_ts : now)
       code = "UNKNOWN"
       if (sense ~ /Hardware Error/) code = "HARDWARE-ERROR"
@@ -1235,7 +1245,7 @@ harvest_file() {
       if (match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/))
         report_ts = substr($0, RSTART, RLENGTH)
     }
-    /SG_FORMAT START/ { in_fmt = 1 }
+    /SG_FORMAT START/ { in_fmt = 1; fmt_complete = 0 }
     in_fmt && /in progress,/ {
       if (match($0, /[0-9][0-9.]*%/)) prog = substr($0, RSTART, RLENGTH)
     }
@@ -1257,6 +1267,7 @@ harvest_file() {
     in_fmt && /Field replaceable unit code:/ {
       fru = last_number($0)
     }
+    in_fmt && /FORMAT UNIT Complete/ { fmt_complete = 1 }
     in_fmt && /FORMAT UNIT failed/ {
       emit((end_ts != "" ? end_ts : now), "FORMAT-FAILED", (prog != "" ? prog : "starting"), "FORMAT UNIT failed")
     }
@@ -1735,10 +1746,20 @@ update_format_status() {
   esac
 }
 
+# sg_format reads the current format with MODE SENSE before it sends FORMAT
+# UNIT. A Not Ready reply stops it there. Three --format flags skip that
+# MODE SENSE and send FORMAT UNIT. That emergency format cannot change the
+# sector size.
+mode_sense_not_ready() {
+  local text=$1
+  [[ "$text" == *"MODE SENSE"* && "$text" == *"Not Ready"* ]]
+}
+
 run_format() {
   local serial=$1 dev=$2 target=$3
   local log="${LOG_DIR}/${serial}.log"
   local -a cmd=(sg_format --format --size="$target" --verbose --timeout=21600)
+  local -a unit_cmd=(sg_format --format --format --format --verbose --timeout=21600)
   if [[ "$DRY_RUN" -eq 1 ]]; then
     cmd+=(--dry-run)
   fi
@@ -1753,6 +1774,16 @@ run_format() {
     stdbuf -oL -eL "${cmd[@]}" "/dev/${dev}"
     local rc=$?
     set -e
+    if [[ "$rc" -ne 0 && "$DRY_RUN" -ne 1 ]] && mode_sense_not_ready "$(format_log_current "$log")"; then
+      printf 'mode sense said Not Ready; sending FORMAT UNIT without changing the sector size\n'
+      printf 'command: stdbuf -oL -eL'
+      printf ' %q' "${unit_cmd[@]}"
+      printf ' %q\n' "/dev/${dev}"
+      set +e
+      stdbuf -oL -eL "${unit_cmd[@]}" "/dev/${dev}"
+      rc=$?
+      set -e
+    fi
     printf '=== SG_FORMAT END UTC: %s | Serial: %s | exit=%s ===\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$rc"
     exit "$rc"

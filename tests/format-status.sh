@@ -109,4 +109,38 @@ if report_uploaded CCC; then
   exit 1
 fi
 
+not_ready=$'mode sense(10):\nSense key: Not Ready\nMODE SENSE (10) command: Device not ready'
+mode_sense_not_ready "$not_ready"
+if mode_sense_not_ready $'Sense key: Hardware Error\nFORMAT UNIT failed'; then
+  printf 'a hardware error was treated as a Not Ready mode sense\n' >&2
+  exit 1
+fi
+
+retry="${LOG_DIR}/RETRY.log"
+{
+  printf '%s\n' '=== REPORT START UTC: 2026-12-18T17:38:16Z | Serial: RETRY ==='
+  printf '%s\n' '=== SG_FORMAT START UTC: 2026-12-18T17:40:19Z | Serial: RETRY ==='
+  printf '%s\n' 'mode sense(10):'
+  printf '%s\n' 'Sense key: Not Ready'
+  printf '%s\n' 'MODE SENSE (10) command: Device not ready, type: sense key'
+  printf '%s\n' 'mode sense said Not Ready; sending FORMAT UNIT without changing the sector size'
+  printf '%s\n' 'FORMAT UNIT Complete'
+  printf '%s\n' '=== SG_FORMAT END UTC: 2026-12-18T18:00:00Z | Serial: RETRY | exit=0 ==='
+} > "$retry"
+harvest_errors RETRY
+if drive_has_errors RETRY; then
+  printf 'a Not Ready reply before a finished format was kept as an error\n' >&2
+  exit 1
+fi
+
+stuck="${LOG_DIR}/STUCK.log"
+{
+  printf '%s\n' '=== REPORT START UTC: 2026-12-18T17:38:16Z | Serial: STUCK ==='
+  printf '%s\n' '=== SG_FORMAT START UTC: 2026-12-18T17:40:19Z | Serial: STUCK ==='
+  printf '%s\n' 'Sense key: Not Ready'
+  printf '%s\n' '=== SG_FORMAT END UTC: 2026-12-18T17:40:19Z | Serial: STUCK | exit=2 ==='
+} > "$stuck"
+harvest_errors STUCK
+drive_has_errors STUCK
+
 printf 'ok\n'
