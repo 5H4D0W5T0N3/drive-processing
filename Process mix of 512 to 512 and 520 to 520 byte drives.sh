@@ -172,15 +172,18 @@ read_serial() {
   local name=$1
   local f="/sys/block/${name}/device/vpd_pg80"
   local len="" ser=""
-  if [[ ! -r "$f" ]]; then
-    printf ''
-    return 0
+  if [[ -r "$f" ]]; then
+    len=$(od -An -tu1 -N4 "$f" | awk '{print $4}')
+    if [[ "$len" =~ ^[0-9]+$ && "$len" -gt 0 && "$len" -le 64 ]]; then
+      ser=$(dd if="$f" bs=1 skip=4 count="$len" 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
+    else
+      ser=$(tr -cd 'A-Za-z0-9._-' < "$f" || true)
+    fi
   fi
-  len=$(od -An -tu1 -N4 "$f" | awk '{print $4}')
-  if [[ "$len" =~ ^[0-9]+$ && "$len" -gt 0 && "$len" -le 64 ]]; then
-    ser=$(dd if="$f" bs=1 skip=4 count="$len" 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
-  else
-    ser=$(tr -cd 'A-Za-z0-9._-' < "$f" || true)
+  # Some drives have no VPD page 80. lsblk still has the serial Linux read.
+  if [[ -z "$ser" ]]; then
+    ser=$(lsblk -dn -o SERIAL "/dev/${name}" 2>/dev/null | awk 'NF {print $1; exit}')
+    ser=$(printf '%s' "$ser" | tr -cd 'A-Za-z0-9._-')
   fi
   printf '%s' "$ser"
 }
@@ -287,7 +290,9 @@ collect_boot_disks() {
     case "$mnt" in
       /|/boot|/boot/*|/usr|/usr/*|/var|/var/*|'[SWAP]') system=1 ;;
     esac
-    if [[ "$system" -eq 1 || "$ptype" == "$ESP_GUID" || "$ptype" == "$BIOS_BOOT_GUID" || "$pflags" == *esp* || "$pflags" == *boot* ]]; then
+    # An unmounted EFI partition on a bay drive is leftover data, not the
+    # operating system. The system disk is the one mounted at /, /boot, or swap.
+    if [[ "$system" -eq 1 ]]; then
       case "$type" in
         disk|raid|lvm|crypt|mpath) add_os_device "$name" ;;
         *)
@@ -440,6 +445,27 @@ disk_counts_as_data() {
   [[ -n "$proc" ]] || return 1
   onboard_or_usb_proc "$proc" && return 1
   return 0
+}
+
+# Front bays are 0-23. Rear flex bays are 24 and 25. A bay with no disk is
+# named so a drive Linux never attached is not silently left off the table.
+print_missing_bays() {
+  local path name bay
+  local -A seen=()
+  shopt -s nullglob
+  for path in /sys/block/sd*; do
+    name=$(basename "$path")
+    disk_counts_as_data "$name" || continue
+    bay=$(drive_bay "$name")
+    [[ "$bay" =~ ^[0-9]+$ ]] && seen[$bay]=1
+  done
+  shopt -u nullglob
+  local missing="" bay_n
+  for bay_n in $(seq 0 25); do
+    [[ -n "${seen[$bay_n]:-}" ]] || missing+="${bay_n} "
+  done
+  [[ -n "$missing" ]] || return 0
+  say "No disk is visible in bay ${missing% }."
 }
 
 count_visible_data_drives() {
@@ -1621,7 +1647,7 @@ find_dev_by_serial() {
   for path in /sys/block/sd*; do
     name=$(basename "$path")
     ser=$(read_serial "$name")
-    if [[ -n "$ser" && "$ser" == "$want" ]]; then
+    if [[ -n "$ser" && ( "$ser" == "$want" || ( ${#ser} -ge 8 && ${#want} -ge 8 && ( "$ser" == "$want"* || "$want" == "$ser"* ) ) ) ]]; then
       if [[ -n "$found" ]]; then
         printf 'duplicate serial %s on %s and %s\n' "$want" "$found" "$name" >&2
         return 2
@@ -1940,6 +1966,7 @@ main() {
     fi
   done
   print_controller_warning "$data_count" "$(journalctl -k -b --no-pager -o cat 2>/dev/null || true)"
+  print_missing_bays
   gap
 
   shopt -s nullglob
