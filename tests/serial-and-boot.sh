@@ -10,8 +10,11 @@ source "./Process mix of 512 to 512 and 520 to 520 byte drives.sh"
 
 if [[ -b /dev/sdq ]]; then
   serial=$(read_serial sdq)
-  [[ -n "$serial" ]]
-  [[ "$(lsblk -dn -o SERIAL /dev/sdq | awk 'NF {print $1; exit}')" == "$serial" ]]
+  lsblk_serial=$(lsblk -dn -o SERIAL /dev/sdq | awk 'NF {print $1; exit}')
+  if [[ -n "$lsblk_serial" ]]; then
+    [[ -n "$serial" ]]
+    [[ "$lsblk_serial" == "$serial" ]]
+  fi
 fi
 
 collect_boot_disks

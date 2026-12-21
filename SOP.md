@@ -58,6 +58,8 @@ The row uses four colors. White is the drive facts. Yellow is work still running
 
 Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format. If the drive answers Not Ready when the tool reads its current format, the script still sends the format command. That emergency format cannot change the sector size.
 
+A problem on one drive does not stop the others. If a drive has no Linux serial, the script uses the serial from Hard Disk Sentinel and still formats that drive. If one drive disappears, cannot be unmounted, or has a bad report, that drive is skipped and the rest are sanitized and formatted.
+
 When the batch finishes, drives with errors are listed again: bay, serial, health, model, capacity, interface, how far the format got, power-on days, terabytes written, and the time and code of each error. Read that drive's report and log for the full detail.
 
 Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. The window stays open until you press Enter. A line of plain dashes separates each drive.

@@ -378,8 +378,7 @@ unmount_selected_disks() {
   local name
   for name in "$@"; do
     if ! unmount_data_disk "$name"; then
-      say "FAIL could not unmount /dev/${name}. Formatting nothing."
-      return 1
+      say "SKIP /dev/${name}: could not unmount. Other drives continue."
     fi
   done
   return 0
@@ -1660,6 +1659,43 @@ find_dev_by_serial() {
   printf '%s\n' "$found"
 }
 
+serials_match() {
+  local ser=$1 want=$2
+  [[ -n "$ser" && -n "$want" ]] || return 1
+  [[ "$ser" == "$want" ]] && return 0
+  [[ ${#ser} -ge 8 && ${#want} -ge 8 && ( "$ser" == "$want"* || "$want" == "$ser"* ) ]]
+}
+
+# Linux can leave a bay drive with no serial. The report step still names it
+# from Hard Disk Sentinel and remembers the device. Look that device up again
+# before the format, and refuse it if the slot now holds a different drive.
+resolve_selected_dev() {
+  local serial=$1 name="" ser="" model="" bay=""
+  if name=$(find_dev_by_serial "$serial"); then
+    printf '%s\n' "$name"
+    return 0
+  fi
+  [[ -n "${META:-}" && -f "${META}/dev-at-report-${serial}" ]] || return 1
+  name=$(tr -d '[:space:]' < "${META}/dev-at-report-${serial}")
+  [[ -n "$name" && -b "/dev/${name}" ]] || return 1
+  [[ -z "$(skip_reason "$name")" ]] || return 1
+  ser=$(read_serial "$name")
+  if [[ -n "$ser" ]]; then
+    serials_match "$ser" "$serial" || return 1
+    printf '%s\n' "$name"
+    return 0
+  fi
+  if [[ -f "${META}/model-${serial}" ]]; then
+    model=$(tr -d '\n' < "${META}/model-${serial}")
+    [[ "$(display_model "$name")" == "$model" ]] || return 1
+  fi
+  if [[ -f "${META}/bay-${serial}" ]]; then
+    bay=$(tr -d '[:space:]' < "${META}/bay-${serial}")
+    [[ "$(drive_bay "$name")" == "$bay" ]] || return 1
+  fi
+  printf '%s\n' "$name"
+}
+
 kill_tree() {
   local pid=$1
   local child
@@ -2230,7 +2266,7 @@ main() {
   fi
   gap
 
-  local dev body discovered report_ok=1
+  local dev body discovered
   for name in "${chosen_names[@]}"; do
     serial=$(<"${META}/disk-serial-${name}")
     model=$(<"${META}/disk-model-${name}")
@@ -2254,8 +2290,7 @@ main() {
       publish "$probe_log"
       discovered=$(extract_serial_from_report "$body" || true)
       if [[ -z "$discovered" ]]; then
-        say "FAIL /dev/${name}: no serial number. Formatting nothing."
-        report_ok=0
+        say "SKIP /dev/${name}: no serial number. Other drives continue."
         continue
       fi
       serial=$discovered
@@ -2264,8 +2299,7 @@ main() {
       say "serial-from-hdsentinel ${serial}  /dev/${name}"
     fi
     if [[ -e "${META}/model-${serial}" ]]; then
-      say "FAIL duplicate serial ${serial}. Formatting nothing."
-      report_ok=0
+      say "SKIP duplicate serial ${serial} on /dev/${name}. Other drives continue."
       continue
     fi
     printf '%s\n' "$model" > "${META}/model-${serial}"
@@ -2279,8 +2313,8 @@ main() {
     note_status "$serial" "report:reading"
   done
 
-  if [[ "$report_ok" -ne 1 || ${#SELECTED[@]} -ne ${#chosen_names[@]} ]]; then
-    say "FAIL: a selected drive has no usable serial. Formatting nothing."
+  if [[ ${#SELECTED[@]} -eq 0 ]]; then
+    say "No drive had a usable serial. Formatting nothing."
     hold_window
     exit 1
   fi
@@ -2307,9 +2341,8 @@ main() {
     if [[ ! -s "$body" ]]; then
       note_status "$serial" "report:failed"
       draw
-      say "FAIL report for ${serial} (/dev/${dev}) is empty. Formatting nothing."
-      report_ok=0
-      break
+      say "SKIP report for ${serial} (/dev/${dev}) is empty. Other drives continue."
+      continue
     fi
     note_reported_capacity "$serial" "$dev" "$body"
     write_report "$serial" "$dev" "$model" "$body"
@@ -2317,77 +2350,84 @@ main() {
     if [[ ! -s "$report" ]]; then
       note_status "$serial" "report:failed"
       draw
-      say "FAIL report file for ${serial} was not written. Formatting nothing."
-      report_ok=0
-      break
+      say "SKIP report file for ${serial} was not written. Other drives continue."
+      continue
     fi
     if grep -E -q 'MAC Address|IP Address|Computer Name|([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}' "$report"; then
       note_status "$serial" "report:failed"
       draw
-      say "FAIL report for ${serial} still contains host identity. Formatting nothing."
-      report_ok=0
-      break
+      say "SKIP report for ${serial} still contains host identity. Other drives continue."
+      continue
     fi
-    local excluded_dev
+    local excluded_dev report_bad=0
     for excluded_dev in "${EXCLUDED_DEVS[@]+"${EXCLUDED_DEVS[@]}"}"; do
       if grep -E -q "${excluded_dev}([^[:alpha:]]|$)" "$report"; then
         note_status "$serial" "report:failed"
         draw
-        say "FAIL report for ${serial} still mentions boot/OS device ${excluded_dev}. Formatting nothing."
-        report_ok=0
+        say "SKIP report for ${serial} still mentions boot/OS device ${excluded_dev}. Other drives continue."
+        report_bad=1
         break
       fi
     done
-    [[ "$report_ok" -eq 1 ]] || break
+    [[ "$report_bad" -eq 0 ]] || continue
     note_status "$serial" "report:saved"
     draw
     say "report saved ${REP_DIR}/${serial}.txt"
     sync_reports
   done
 
-  if [[ "$report_ok" -ne 1 ]]; then
-    hold_window
-    exit 1
-  fi
-
+  local -a format_serials=()
   local -a format_devs=()
   local -a format_sizes=()
-  local resolved resolved_reason lbs target
+  local resolved resolved_reason lbs target st
   for serial in "${SELECTED[@]}"; do
-    if ! resolved=$(find_dev_by_serial "$serial"); then
-      say "FAIL ${serial} disappeared before format. Formatting nothing."
-      hold_window
-      exit 1
+    st=""
+    [[ -f "${META}/status-${serial}" ]] && st=$(<"${META}/status-${serial}")
+    if [[ "$st" == "report:failed" ]]; then
+      say "SKIP ${serial}: report failed. Other drives continue."
+      continue
+    fi
+    if ! resolved=$(resolve_selected_dev "$serial"); then
+      note_status "$serial" "format:failed"
+      say "SKIP ${serial} disappeared before format. Other drives continue."
+      continue
     fi
     resolved_reason=$(skip_reason "$resolved")
     if [[ -n "$resolved_reason" ]]; then
-      say "FAIL ${serial} is now /dev/${resolved} and is excluded (${resolved_reason}). Formatting nothing."
-      hold_window
-      exit 1
+      note_status "$serial" "format:failed"
+      say "SKIP ${serial} is now /dev/${resolved} and is excluded (${resolved_reason}). Other drives continue."
+      continue
     fi
     if ! unmount_data_disk "$resolved"; then
-      say "FAIL could not unmount /dev/${resolved} before format. Formatting nothing."
-      hold_window
-      exit 1
+      note_status "$serial" "format:failed"
+      say "SKIP could not unmount /dev/${resolved} before format. Other drives continue."
+      continue
     fi
     lbs=$(tr -d '[:space:]' < "/sys/block/${resolved}/queue/logical_block_size")
     if [[ -f "${META}/report-lbs-${serial}" ]]; then
       lbs=$(tr -d '[:space:]' < "${META}/report-lbs-${serial}")
     fi
     if ! size_allowed "$lbs"; then
-      say "FAIL ${serial} logical block size is ${lbs}. Formatting nothing."
-      hold_window
-      exit 1
+      note_status "$serial" "format:failed"
+      say "SKIP ${serial} logical block size is ${lbs}. Other drives continue."
+      continue
     fi
     target=$(format_size_for "$lbs")
+    format_serials+=("$serial")
     format_devs+=("$resolved")
     format_sizes+=("$target")
     say "format-target ${serial} /dev/${resolved} logical=${lbs} format=${target}"
   done
 
+  if [[ ${#format_serials[@]} -eq 0 ]]; then
+    say "No drive was left to format."
+    hold_window
+    exit 1
+  fi
+
   local i
-  for i in "${!SELECTED[@]}"; do
-    run_format "${SELECTED[$i]}" "${format_devs[$i]}" "${format_sizes[$i]}" &
+  for i in "${!format_serials[@]}"; do
+    run_format "${format_serials[$i]}" "${format_devs[$i]}" "${format_sizes[$i]}" &
     WORKER_PIDS+=("$!")
   done
 
@@ -2399,7 +2439,7 @@ main() {
       if kill -0 "$pid" 2>/dev/null; then
         alive=1
       fi
-      update_format_status "${SELECTED[$i]}"
+      update_format_status "${format_serials[$i]}"
     done
     draw
     [[ "$alive" -eq 0 ]] && break
