@@ -96,7 +96,7 @@ usage() {
   printf '  default    report, then format 512-byte drives at 512 and 520-byte drives at 520\n' >&2
   printf '  --to-520   report, then reformat every 512-byte data drive to 520-byte sectors\n' >&2
   printf '  --to-512   report, then reformat every 520-byte data drive to 512-byte sectors\n' >&2
-  printf '  --dry-run  write the reports, then run sg_format --dry-run --format\n' >&2
+  printf '  --dry-run  write the reports, then dry-run sanitize if supported and sg_format --dry-run --format\n' >&2
 }
 
 require_root() {
@@ -1497,7 +1497,7 @@ cell_color() {
     4)
       case "$text" in
         *failed*|*aborted*) printf '\033[31m' ;;
-        *has\ errors*|*%*|reading\ report|starting|arming) printf '\033[33m' ;;
+        *has\ errors*|*%*|reading\ report|starting|arming|*crypto*|*block*) printf '\033[33m' ;;
         "Ready to Remove"|complete|dry-run\ done) printf '\033[32m' ;;
         *) printf '\033[37m' ;;
       esac
@@ -1792,14 +1792,142 @@ format_sense_failed() {
   '
 }
 
+# Crypto erase is preferred when the drive lists it. Block erase is the
+# fallback. A drive that lists neither is formatted without a sanitize.
+sanitize_method_from_opcodes() {
+  local text=$1 lower
+  lower=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')
+  if [[ "$lower" == *"cryptographic erase"* || "$lower" == *"crypto erase"* ]]; then
+    printf 'crypto'
+    return 0
+  fi
+  if printf '%s\n' "$lower" | grep -Eq 'sanitize[^[:alnum:]]+.*48h[[:space:]]+0*3([^0-9]|$)|(^|[^0-9])0x48[,[:space:]]+0x0*3([^0-9]|$)'; then
+    printf 'crypto'
+    return 0
+  fi
+  if [[ "$lower" == *"block erase"* ]]; then
+    printf 'block'
+    return 0
+  fi
+  if printf '%s\n' "$lower" | grep -Eq 'sanitize[^[:alnum:]]+.*48h[[:space:]]+0*2([^0-9]|$)|(^|[^0-9])0x48[,[:space:]]+0x0*2([^0-9]|$)'; then
+    printf 'block'
+    return 0
+  fi
+  printf 'none'
+}
+
+sanitize_method_for_dev() {
+  local dev=$1 opcodes=""
+  opcodes=$(sg_opcodes -a "/dev/${dev}" 2>/dev/null || true)
+  sanitize_method_from_opcodes "$opcodes"
+}
+
+sanitize_progress_pct() {
+  local text=$1
+  printf '%s\n' "$text" | sed -n 's/.*[Pp]rogress indication:[[:space:]]*\([0-9][0-9.]*\)%.*/\1/p' | tail -n 1
+}
+
+# SANITIZE runs before the sector-size format. --early returns once the drive
+# has accepted the command, then REQUEST SENSE supplies the percent.
+run_sanitize() {
+  local serial=$1 dev=$2
+  local method opcodes sense pct="" rc=0 waited=0
+  method=$(sanitize_method_for_dev "$dev")
+  if [[ "$method" == "none" ]]; then
+    printf 'Sanitize not supported on /dev/%s\n' "$dev"
+    return 0
+  fi
+  printf '=== SG_SANITIZE START UTC: %s | Serial: %s | Device: /dev/%s | method=%s | dry_run=%s ===\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$dev" "$method" "$DRY_RUN"
+  local -a cmd=(sg_sanitize "--${method}" --quick --early --verbose --timeout=21600)
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    cmd+=(--dry-run)
+  fi
+  printf 'command: stdbuf -oL -eL'
+  printf ' %q' "${cmd[@]}"
+  printf ' %q\n' "/dev/${dev}"
+  set +e
+  stdbuf -oL -eL "${cmd[@]}" "/dev/${dev}"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'Sanitize %s failed on /dev/%s exit=%s\n' "$method" "$dev" "$rc"
+    printf '=== SG_SANITIZE END UTC: %s | Serial: %s | exit=%s ===\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$rc"
+    return 1
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf 'Sanitize %s dry-run done on /dev/%s\n' "$method" "$dev"
+    printf '=== SG_SANITIZE END UTC: %s | Serial: %s | exit=0 ===\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial"
+    return 0
+  fi
+  printf 'Sanitize %s in progress, 0.00%% done\n' "$method"
+  while :; do
+    sense=$(sg_requests --progress "/dev/${dev}" 2>&1 || true)
+    pct=$(sanitize_progress_pct "$sense")
+    if [[ -n "$pct" ]]; then
+      printf 'Sanitize %s in progress, %s%% done\n' "$method" "$pct"
+      waited=0
+      sleep 1
+      continue
+    fi
+    if printf '%s\n' "$sense" | grep -qiE 'sanitize in progress|not ready'; then
+      waited=$((waited + 1))
+      if [[ "$waited" -gt 21600 ]]; then
+        printf 'Sanitize %s failed on /dev/%s: timed out\n' "$method" "$dev"
+        printf '=== SG_SANITIZE END UTC: %s | Serial: %s | exit=1 ===\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial"
+        return 1
+      fi
+      sleep 1
+      continue
+    fi
+    if printf '%s\n' "$sense" | grep -qiE 'sanitize.*fail|medium error|hardware error'; then
+      printf 'Sanitize %s failed on /dev/%s\n' "$method" "$dev"
+      printf '%s\n' "$sense"
+      printf '=== SG_SANITIZE END UTC: %s | Serial: %s | exit=1 ===\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial"
+      return 1
+    fi
+    break
+  done
+  printf 'Sanitize %s complete on /dev/%s\n' "$method" "$dev"
+  printf '=== SG_SANITIZE END UTC: %s | Serial: %s | exit=0 ===\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial"
+  return 0
+}
+
 update_format_status() {
   local serial=$1
   local log="${LOG_DIR}/${serial}.log"
-  local line="" pct="" rc="" text=""
+  local line="" pct="" rc="" text="" method=""
   [[ -f "$log" ]] || return 0
   harvest_errors "$serial"
   text=$(format_log_current "$log" || true)
   [[ -n "$text" ]] || return 0
+  # Sanitize is the current step until FORMAT UNIT starts.
+  if [[ "$text" == *"SG_SANITIZE START"* && "$text" != *"SG_FORMAT START"* ]]; then
+    method=$(printf '%s\n' "$text" | sed -n 's/.*SG_SANITIZE START.*method=\([^ |]*\).*/\1/p' | tail -n 1)
+    method=${method:-erase}
+    if printf '%s\n' "$text" | grep -q 'SG_SANITIZE END'; then
+      line=$(printf '%s\n' "$text" | grep -a 'SG_SANITIZE END' | tail -n 1)
+      rc=$(sed -n 's/.*exit=\([0-9][0-9]*\).*/\1/p' <<<"$line")
+      if [[ "$rc" == "0" ]]; then
+        note_status "$serial" "format:starting"
+      else
+        note_status "$serial" "format:failed"
+      fi
+      return 0
+    fi
+    pct=$(printf '%s\n' "$text" | sed -n 's/.*Sanitize .* in progress,[[:space:]]*\([0-9][0-9.]*\)%.*/\1/p' | tail -n 1)
+    if [[ -n "$pct" ]]; then
+      note_status "$serial" "format:${method} ${pct}%"
+    else
+      note_status "$serial" "format:${method} erase"
+    fi
+    return 0
+  fi
   line=$(printf '%s\n' "$text" | grep -a -E 'SG_FORMAT START|commence in|in progress,|FORMAT UNIT Complete|FORMAT UNIT failed|SG_FORMAT END' | tail -n 1 || true)
   # An SSD is not done when FORMAT UNIT returns. The full write is still running.
   if [[ "$text" == *"SSD full write pending"* && "$text" != *"SSD full write done"* && "$text" != *"SSD full write failed"* ]]; then
@@ -1911,6 +2039,11 @@ run_format() {
     cmd+=(--dry-run)
   fi
   {
+    if ! run_sanitize "$serial" "$dev"; then
+      printf '=== SG_FORMAT END UTC: %s | Serial: %s | exit=1 ===\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial"
+      return 1
+    fi
     printf '=== SG_FORMAT START UTC: %s | Serial: %s | Device: /dev/%s | dry_run=%s ===\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$dev" "$DRY_RUN"
     if disk_is_ssd "$dev" && [[ "$DRY_RUN" -ne 1 ]]; then
@@ -1941,7 +2074,7 @@ run_format() {
     fi
     printf '=== SG_FORMAT END UTC: %s | Serial: %s | exit=%s ===\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$serial" "$rc"
-    exit "$rc"
+    return "$rc"
   } >> "$log" 2>&1
 }
 
@@ -1969,6 +2102,10 @@ main() {
   fi
   if ! command -v sg_format >/dev/null 2>&1; then
     printf 'sg_format is not installed.\n' >&2
+    exit 1
+  fi
+  if ! command -v sg_sanitize >/dev/null 2>&1 || ! command -v sg_opcodes >/dev/null 2>&1 || ! command -v sg_requests >/dev/null 2>&1; then
+    printf 'sg_sanitize, sg_opcodes, and sg_requests are required for cryptographic or block erase.\n' >&2
     exit 1
   fi
   require_root

@@ -12,15 +12,21 @@ Use this for a normal drive.
 
 A 512-byte drive stays 512. A 520-byte drive stays 520.
 
+Before the format, a drive that supports cryptographic erase is crypto-erased with `sg_sanitize`. A drive that supports block erase, and not cryptographic erase, is block-erased. Then the sector size is set.
+
 ## Block all drives to 520.sh
 
 Use this when every data drive must be 520 bytes per sector. A 512-byte drive becomes 520. A drive that is already 520 is formatted again at 520. The operating system disks are skipped.
+
+The same sanitize step runs first when the drive supports cryptographic erase or block erase.
 
 Changing the sector size is the format. You do not format the drive first. This one step erases the drive and sets the new sector size.
 
 ## Block all drives to 512.sh
 
 Use this when every data drive must be 512 bytes per sector. A 520-byte drive becomes 512. A drive that is already 512 is formatted again at 512. The operating system disks are skipped.
+
+The same sanitize step runs first when the drive supports cryptographic erase or block erase.
 
 Same rule: this one step erases the drive and sets it to 512. No separate format first.
 
@@ -34,7 +40,7 @@ The window first shows the disk list. Then it shows one updating line per drive:
 | Serial | Drive serial number. This is also the report file name |
 | Sector | Size now, then the size it will be formatted to. A 520-byte drive formatted to 512 shows 520 --> 512. A drive that stays 512 shows 512 --> 512. A drive Linux shows as 0B is not assumed to be 520. The number comes from the mode page block size, or from Bytes Per Sector in the report |
 | Report | yes after that drive's report file is written |
-| Progress | Percent done while the format is running. Ready to Remove when the format finished clean and that drive's report is uploaded. A drive with an error does not say Ready to Remove. complete means the format finished but the upload is not confirmed yet. report done means the report is saved and this row has not yet seen a format line. A solid-state drive is not done when the format command returns. The script then writes the drive's whole capacity, and the percent stays on screen until that write finishes. Yellow while it is running. Green for Ready to Remove and a clean finish. Red when the drive could not format |
+| Progress | If the drive supports a SCSI sanitize, the row first shows that erase: crypto and a percent for cryptographic erase, or block and a percent for block erase. Cryptographic erase is used when the drive lists it. Block erase is used when the drive lists block erase and not cryptographic erase. A drive that lists neither goes straight to the format. Then the percent done while the format is running. Ready to Remove when the format finished clean and that drive's report is uploaded. A drive with an error does not say Ready to Remove. complete means the format finished but the upload is not confirmed yet. report done means the report is saved and this row has not yet seen a format line. A solid-state drive is not done when the format command returns. The script then writes the drive's whole capacity, and the percent stays on screen until that write finishes. Yellow while it is running. Green for Ready to Remove and a clean finish. Red when the drive could not format |
 | Health | Hard Disk Sentinel health, such as 100% Excellent, after the report is read. 100% is green. Any other percent is yellow. Unknown when the report says the health is unknown |
 | PN | First part number the drive reports, or a dash if it does not report one |
 | Model | Drive model number |
