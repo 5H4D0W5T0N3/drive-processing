@@ -4,7 +4,7 @@ This erases the drive. Everything on it will be gone. If a data drive in a bay h
 
 Open the `drive-processing` folder on the Desktop. Before you click a script, wait until every drive you want processed has a solid green light. Then wait 2 more minutes. On this server, a drive can take about a minute after the light turns on before Linux can see it. The script also waits until no new drive appears for 30 seconds.
 
-Click one of the script files. A terminal window opens across the screen and asks for the password. The text is sized so every column fits and the drive rows stay on screen. Blank lines separate each step.
+Click one of the script files. A terminal window opens across the screen and asks for the password. The text is sized so every column fits and the drive rows stay on screen. Blank lines separate each step. When the run finishes, press Enter. The window stays open and returns to the command line so the table can be scrolled.
 
 ## Process mix of 512 to 512 and 520 to 520 byte drives.sh
 
@@ -62,7 +62,7 @@ A problem on one drive does not stop the others. If a drive has no Linux serial,
 
 When the batch finishes, drives with errors are listed again: bay, serial, health, model, capacity, interface, how far the format got, power-on days, terabytes written, and the time and code of each error. Read that drive's report and log for the full detail.
 
-Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. The window stays open until you press Enter. A line of plain dashes separates each drive.
+Do not unplug a drive until the window says the drives with no errors are ready to pull out. Do not treat a drive listed under errors as good. When the run finishes, press Enter to return to the command line. The window stays open so the table can be scrolled. A line of plain dashes separates each drive.
 
 A data drive is still processed when it has an old EFI partition that is not mounted as this computer's system. If Linux has no serial page for a drive, the script uses the serial from lsblk. A bay with no disk visible to Linux is named before the table. The disk this computer booted from is skipped. Every other disk in the RAID that holds that system is skipped too. On this server those are the two small SSDs on the BOSS card. The motherboard SATADOM is skipped too. The script does not open them. A data drive that used to sit in some other RAID is still processed. Extra SAS drives in the rear flex bay are included with the front drives.
 

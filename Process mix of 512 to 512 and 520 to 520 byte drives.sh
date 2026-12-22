@@ -49,11 +49,13 @@ launch_terminal() {
   for arg in "$@"; do
     cmd+=$(printf ' %q' "$arg")
   done
+  # Keep the window open after the script ends so the table can be scrolled.
+  cmd="$cmd; printf '\\n'; exec bash -l"
   if command -v xfce4-terminal >/dev/null 2>&1; then
-    exec xfce4-terminal --maximize --hide-menubar --hide-scrollbar \
-      --font="$font" --title="Drive processing" -e "$cmd"
+    exec xfce4-terminal --maximize --hide-menubar \
+      --font="$font" --title="Drive processing" -e "bash -lc $(printf '%q' "$cmd")"
   fi
-  exec x-terminal-emulator -e "$cmd"
+  exec x-terminal-emulator -e "bash -lc $(printf '%q' "$cmd")"
 }
 
 if [[ "${DRIVE_PROCESS_SOURCE_ONLY:-}" != 1 && "${EUID}" -ne 0 ]]; then
@@ -134,7 +136,7 @@ gap() {
 
 hold_window() {
   if [[ -t 0 && -t 1 ]]; then
-    printf '\nPress Enter to close this window.\n'
+    printf '\nPress Enter to return to the command line.\n'
     read -r _
   fi
 }

@@ -6,9 +6,9 @@ self=$(readlink -f "$0")
 if [[ ! -t 1 ]]; then
   if command -v xfce4-terminal >/dev/null 2>&1; then
     exec xfce4-terminal --maximize --hide-menubar --title="Update scripts" \
-      -e "bash $(printf '%q' "$self")"
+      -e "bash -lc $(printf '%q' "bash $(printf '%q' "$self"); printf '\\n'; exec bash -l")"
   fi
-  exec x-terminal-emulator -e "bash $(printf '%q' "$self")"
+  exec x-terminal-emulator -e "bash -lc $(printf '%q' "bash $(printf '%q' "$self"); printf '\\n'; exec bash -l")"
 fi
 
 cd "$(dirname "$self")"
@@ -33,6 +33,6 @@ else
   printf '\nThe update did not finish. The scripts on this computer were left as they were.\n'
 fi
 if [[ -t 0 ]]; then
-  printf 'Press Enter to close this window.\n'
+  printf 'Press Enter to return to the command line.\n'
   read -r _
 fi
