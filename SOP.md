@@ -56,7 +56,7 @@ The same facts are written at the top of that drive's text file. The text file a
 
 The row uses four colors. White is the drive facts. Yellow is work still running, health that is not 100%, or a size Linux could not read. Green is a clean finish, 100% health, and a dash when the drive reported no error. Red is Error - check report, or a drive that could not format.
 
-Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format. If the drive answers Not Ready when the tool reads its current format, the script still sends the format command. That emergency format cannot change the sector size.
+Uncorrectable errors and unknown errors do not stop a format. The format keeps going, and the drive is not marked good. A hardware error or other fatal sense stops that drive, because the drive itself ended the format. If the drive answers Not Ready when the tool reads its current format, the script still sends the format command. That emergency format cannot change the sector size. Some solid-state drives reject the full-provision format flag. The script then formats that drive again without the flag, and the full write still fills the drive.
 
 A problem on one drive does not stop the others. If a drive has no Linux serial, the script uses the serial from Hard Disk Sentinel and still formats that drive. If one drive disappears, cannot be unmounted, or has a bad report, that drive is skipped and the rest are sanitized and formatted.
 

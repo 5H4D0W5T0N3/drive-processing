@@ -158,12 +158,22 @@ printf '%s\n' '=== SG_FORMAT END UTC: 2026-12-20T19:40:00Z | Serial: SSDWRITE | 
 update_format_status SSDWRITE
 [[ "$(<"${META}/status-SSDWRITE")" == "format:complete" ]]
 
-if [[ -b /dev/sda && -b /dev/sdd ]]; then
-  disk_is_ssd sda
-  if disk_is_ssd sdd; then
-    printf 'a spinning disk was treated as an SSD\n' >&2
-    exit 1
+spinning=""
+for path in /sys/block/sd*; do
+  name=$(basename "$path")
+  rotational=$(tr -d '[:space:]' < "$path/queue/rotational" 2>/dev/null || printf '1')
+  if [[ "$rotational" == "1" ]]; then
+    spinning=$name
+    break
   fi
+done
+if [[ -n "$spinning" ]] && disk_is_ssd "$spinning"; then
+  printf 'a spinning disk was treated as an SSD\n' >&2
+  exit 1
+fi
+if [[ -b /dev/sda ]] && ! disk_is_ssd sda && [[ "$(tr -d '[:space:]' < /sys/block/sda/queue/rotational)" == "0" ]]; then
+  printf 'a solid-state disk was treated as spinning\n' >&2
+  exit 1
 fi
 
 printf 'ok\n'

@@ -1316,6 +1316,16 @@ harvest_file() {
         fru = ""
         return
       }
+      # Hitachi SSDs reject --ip-def with Illegal Request. If the retry
+      # without that flag finished, this reply is not a drive error.
+      if (sense ~ /Illegal Request/ && addl ~ /Invalid field in parameter list/ && fmt_complete) {
+        pending = 0
+        sense = ""
+        addl = ""
+        lba = ""
+        fru = ""
+        return
+      }
       ts = (end_ts != "" ? end_ts : now)
       code = "UNKNOWN"
       if (sense ~ /Hardware Error/) code = "HARDWARE-ERROR"
@@ -1339,7 +1349,7 @@ harvest_file() {
       if (match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/))
         report_ts = substr($0, RSTART, RLENGTH)
     }
-    /SG_FORMAT START/ { in_fmt = 1; fmt_complete = 0 }
+    /SG_FORMAT START/ { in_fmt = 1; fmt_complete = 0; fmt_failed = 0 }
     in_fmt && /in progress,/ {
       if (match($0, /[0-9][0-9.]*%/)) prog = substr($0, RSTART, RLENGTH)
     }
@@ -1362,14 +1372,18 @@ harvest_file() {
       fru = last_number($0)
     }
     in_fmt && /FORMAT UNIT Complete/ { fmt_complete = 1 }
-    in_fmt && /FORMAT UNIT failed/ {
-      emit((end_ts != "" ? end_ts : now), "FORMAT-FAILED", (prog != "" ? prog : "starting"), "FORMAT UNIT failed")
-    }
+    in_fmt && /FORMAT UNIT failed/ { fmt_failed = 1 }
     /SG_FORMAT END/ {
       if (match($0, /[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z/))
         end_ts = substr($0, RSTART, RLENGTH)
       flush_sense()
+      # A first FORMAT UNIT can fail because the SSD rejected --ip-def.
+      # If the retry then finished, that failure is not a drive error.
+      if (fmt_failed && !fmt_complete) {
+        emit((end_ts != "" ? end_ts : now), "FORMAT-FAILED", (prog != "" ? prog : "starting"), "FORMAT UNIT failed")
+      }
       in_fmt = 0
+      fmt_failed = 0
     }
     /following problems:/ { in_problems = 1; next }
     in_problems && /^[[:space:]]*$/ { in_problems = 0; next }
@@ -1821,12 +1835,21 @@ format_log_current() {
 format_sense_failed() {
   local log=$1
   format_log_current "$log" | awk '
-    /SG_FORMAT START/ { in_fmt = 1; bad = 0 }
+    /SG_FORMAT START/ { in_fmt = 1; bad = 0; ip_reject = 0; complete = 0; pending_illegal = 0 }
     in_fmt && /Sense key:/ {
-      if ($0 ~ /Hardware Error|Medium Error|Aborted Command|Illegal Request|Data Protect|Miscompare/)
+      if (pending_illegal) bad = 1
+      pending_illegal = 0
+      if ($0 ~ /Illegal Request/) pending_illegal = 1
+      else if ($0 ~ /Hardware Error|Medium Error|Aborted Command|Data Protect|Miscompare/)
         bad = 1
     }
-    END { exit(bad ? 0 : 1) }
+    in_fmt && pending_illegal && /Invalid field in parameter list/ { ip_reject = 1; pending_illegal = 0 }
+    in_fmt && /FORMAT UNIT Complete/ { complete = 1 }
+    END {
+      if (pending_illegal) bad = 1
+      if (ip_reject && !complete) bad = 1
+      exit(bad ? 0 : 1)
+    }
   '
 }
 
@@ -2033,32 +2056,49 @@ ssd_write_capacity() {
   local serial=$1 name=$2 log=$3
   local sectors bytes written=0 pct=0 dd_pid rc=0
   printf 'Format unit in progress, 0.00%% done\n'
-  printf '1\n' > "/sys/block/${name}/device/rescan" || true
+  printf '1\n' > "${SYS_ROOT}/block/${name}/device/rescan" || true
   sleep 1
-  sectors=$(tr -d '[:space:]' < "/sys/block/${name}/size")
+  sectors=$(tr -d '[:space:]' < "${SYS_ROOT}/block/${name}/size")
   bytes=$((sectors * 512))
   if [[ "$bytes" -le 0 ]]; then
     printf 'SSD full write failed: /dev/%s still reports no capacity\n' "$name"
     return 1
   fi
   printf 'SSD full write: writing %s bytes on /dev/%s\n' "$bytes" "$name"
-  dd if=/dev/zero of="/dev/${name}" bs=16M conv=fsync status=none &
-  dd_pid=$!
-  while kill -0 "$dd_pid" 2>/dev/null; do
-    written=$(awk '/^write_bytes:/ {print $2}' "/proc/${dd_pid}/io" 2>/dev/null || printf '0')
-    if [[ "$written" =~ ^[0-9]+$ && "$bytes" -gt 0 ]]; then
-      pct=$(awk -v w="$written" -v b="$bytes" 'BEGIN { p = (w * 100) / b; if (p > 99.99) p = 99.99; printf "%.2f", p }')
-      printf 'Format unit in progress, %s%% done\n' "$pct"
+  # A 16 MiB block that runs past the last sector makes dd exit with
+  # "No space left on device". Write the whole blocks, then the tail.
+  local bs=$((16 * 1024 * 1024))
+  local full=$((bytes / bs))
+  local rem=$((bytes % bs))
+  if [[ "$full" -gt 0 ]]; then
+    dd if=/dev/zero of="/dev/${name}" bs="$bs" count="$full" conv=fsync status=none &
+    dd_pid=$!
+    while kill -0 "$dd_pid" 2>/dev/null; do
+      written=$(awk '/^write_bytes:/ {print $2}' "/proc/${dd_pid}/io" 2>/dev/null || printf '0')
+      if [[ "$written" =~ ^[0-9]+$ && "$bytes" -gt 0 ]]; then
+        pct=$(awk -v w="$written" -v b="$bytes" 'BEGIN { p = (w * 100) / b; if (p > 99.99) p = 99.99; printf "%.2f", p }')
+        printf 'Format unit in progress, %s%% done\n' "$pct"
+      fi
+      sleep 5
+    done
+    set +e
+    wait "$dd_pid"
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+      printf 'SSD full write failed on /dev/%s exit=%s\n' "$name" "$rc"
+      return 1
     fi
-    sleep 5
-  done
-  set +e
-  wait "$dd_pid"
-  rc=$?
-  set -e
-  if [[ "$rc" -ne 0 ]]; then
-    printf 'SSD full write failed on /dev/%s exit=%s\n' "$name" "$rc"
-    return 1
+  fi
+  if [[ "$rem" -gt 0 ]]; then
+    set +e
+    dd if=/dev/zero of="/dev/${name}" bs=512 seek=$((full * bs / 512)) count=$((rem / 512)) conv=fsync status=none
+    rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+      printf 'SSD full write failed on /dev/%s exit=%s\n' "$name" "$rc"
+      return 1
+    fi
   fi
   printf 'SSD full write done: %s bytes on /dev/%s\n' "$bytes" "$name"
   return 0
@@ -2095,6 +2135,21 @@ run_format() {
     stdbuf -oL -eL "${cmd[@]}" "/dev/${dev}"
     local rc=$?
     set -e
+    # Hitachi SSDs reject the default initialization pattern with
+    # "Invalid field in parameter list". Format those drives again
+    # without --ip-def. The full write still fills the SSD afterwards.
+    if [[ "$rc" -ne 0 && "$DRY_RUN" -ne 1 ]] && disk_is_ssd "$dev" \
+      && format_log_current "$log" | grep -q 'Invalid field in parameter list'; then
+      printf 'drive rejected --ip-def; formatting again without the initialization pattern\n'
+      local -a retry_cmd=(sg_format --format --size="$target" --verbose --timeout=21600)
+      printf 'command: stdbuf -oL -eL'
+      printf ' %q' "${retry_cmd[@]}"
+      printf ' %q\n' "/dev/${dev}"
+      set +e
+      stdbuf -oL -eL "${retry_cmd[@]}" "/dev/${dev}"
+      rc=$?
+      set -e
+    fi
     if [[ "$rc" -ne 0 && "$DRY_RUN" -ne 1 ]] && mode_sense_not_ready "$(format_log_current "$log")"; then
       printf 'mode sense said Not Ready; sending FORMAT UNIT without changing the sector size\n'
       printf 'command: stdbuf -oL -eL'
